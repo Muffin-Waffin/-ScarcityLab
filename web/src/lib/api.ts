@@ -1,7 +1,23 @@
-/** Typed API client for ScarcityLab backend. */
+/** Typed API client for ScarcityLab backend with Bearer token support. */
+
+const TOKEN_KEY = 'scarcitylab-auth-token';
+
+export function getAuthToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setAuthToken(token: string | null) {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
 
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const token = getAuthToken();
+  const headers = new Headers(init?.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const res = await fetch(url, { ...init, headers });
   const text = await res.text();
   let data: any = null;
   try {
@@ -10,6 +26,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(`Server returned unexpected non-JSON response (${res.status}).`);
   }
   if (!res.ok) {
+    if (res.status === 401) setAuthToken(null);
     const msg = data?.error?.message || data?.error || `Request failed (${res.status})`;
     throw new Error(msg);
   }
@@ -17,6 +34,34 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  authMe: () => apiFetch<any>('/api/auth/me'),
+  authProviders: () => apiFetch<any>('/api/auth/providers'),
+  authLogin: async (email: string, password: string) => {
+    const res = await apiFetch<any>('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    if (res?.token) setAuthToken(res.token);
+    return res;
+  },
+  authRegister: async (email: string, name: string, password: string) => {
+    const res = await apiFetch<any>('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, name, password }),
+    });
+    if (res?.token) setAuthToken(res.token);
+    return res;
+  },
+  authLogout: async () => {
+    try {
+      return await apiFetch<any>('/api/auth/logout', { method: 'POST' });
+    } finally {
+      setAuthToken(null);
+    }
+  },
+
   overview: () => apiFetch<any>('/api/overview'),
   version: () => apiFetch<any>('/api/version'),
   getSettings: () => apiFetch<any>('/api/settings'),

@@ -34,10 +34,12 @@ from src.preprocessing import (
 )
 from backend.persistence.database import init_db
 from backend.persistence.repository import Repository
+from backend.routes.auth import make_auth_routes
 from backend.routes.conversations import make_conversation_routes
 from backend.routes.datasets import make_dataset_routes
 from backend.routes.experiments import make_experiment_routes
 from backend.routes.projects import make_project_routes
+from backend.services.auth_service import AuthService
 from backend.services.dataset_service import DatasetService
 from backend.services.demo_service import ensure_demo_benchmark_seeded
 from backend.services.experiment_service import ExperimentService
@@ -61,6 +63,7 @@ _JOBS: dict[str, dict[str, Any]] = {}
 init_db()
 REPO = Repository()
 REPO.ensure_default_project()
+AUTH_SVC = AuthService(REPO)
 DATASET_SVC = DatasetService(REPO, CONFIG)
 EXP_SVC = ExperimentService(REPO, CONFIG)
 EXP_WORKER = ExperimentWorker(REPO, CONFIG)
@@ -843,6 +846,7 @@ routes = [
     Route("/api/studio/status/{job_id:str}", studio_status, methods=["GET"]),
     Route("/api/studio/download/{job_id:str}/{generator:str}", studio_download, methods=["GET"]),
     Route("/api/studio/report/{job_id:str}", studio_audit_report, methods=["GET"]),
+    *make_auth_routes(REPO, AUTH_SVC),
     *make_project_routes(REPO),
     *make_dataset_routes(REPO, DATASET_SVC),
     *make_experiment_routes(REPO, EXP_SVC, EXP_WORKER, REPORT_SVC),

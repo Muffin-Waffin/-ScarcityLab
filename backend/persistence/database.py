@@ -214,6 +214,28 @@ CREATE TABLE IF NOT EXISTS langgraph_writes (
     PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
 );
 
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+    token TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_states (
+    state TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS candidate_selections (
     id TEXT PRIMARY KEY,
     run_id TEXT NOT NULL REFERENCES experiment_runs(id) ON DELETE CASCADE,
@@ -257,10 +279,16 @@ def init_db(db_path: Path | None = None) -> None:
     """Create tables if missing, apply idempotent migrations, and reconcile interrupted runs."""
     with get_connection(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
-        # Non-destructive migration: ensure experiments.mode column exists
+        # Non-destructive migrations
         cols = {r[1] for r in conn.execute("PRAGMA table_info(experiments)").fetchall()}
         if "mode" not in cols:
             conn.execute("ALTER TABLE experiments ADD COLUMN mode TEXT NOT NULL DEFAULT 'augmentation'")
+        proj_cols = {r[1] for r in conn.execute("PRAGMA table_info(projects)").fetchall()}
+        if "owner_id" not in proj_cols:
+            conn.execute("ALTER TABLE projects ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'default'")
+        user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "oauth_provider" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN oauth_provider TEXT NOT NULL DEFAULT 'local'")
         # Reconcile any runs/jobs left RUNNING or QUEUED after an unexpected restart
         conn.execute(
             """

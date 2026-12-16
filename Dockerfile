@@ -32,7 +32,8 @@ RUN mkdir -p /app/data/raw /app/data/processed /app/results && \
 USER appuser
 ENV MPLCONFIGDIR=/tmp/matplotlib \
     SCARCITYLAB_HOST=0.0.0.0 \
-    SCARCITYLAB_PORT=8000
+    SCARCITYLAB_PORT=8000 \
+    SCARCITYLAB_REQUIRE_AUTH=1
 
 EXPOSE 8000
 

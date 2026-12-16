@@ -1,5 +1,6 @@
 """Experiment Designer, Run Execution, Results Lab, Synthetic Explorer, and Reports routes."""
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,14 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
 from backend.persistence.repository import Repository
+from backend.services.auth_service import (
+    AuthError,
+    assert_dataset_owner,
+    assert_experiment_owner,
+    assert_project_owner,
+    assert_run_owner,
+    resolve_owner_id,
+)
 from backend.services.errors import api_error
 from backend.services.experiment_service import ExperimentService, ExperimentValidationError
 from backend.services.recommendation_service import compute_uncertainty, evaluate_recommendations
@@ -25,16 +34,29 @@ def make_experiment_routes(
     rep_svc: ReportService,
 ) -> list[Route]:
     async def list_experiments(request: Request) -> JSONResponse:
-        pid = request.query_params.get("project_id")
-        return JSONResponse({"experiments": repo.list_experiments(pid)})
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            pid = request.query_params.get("project_id")
+            if pid:
+                await asyncio.to_thread(assert_project_owner, repo, owner_id, pid)
+            exps = await asyncio.to_thread(repo.list_experiments, pid, owner_id)
+            return JSONResponse({"experiments": exps})
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
 
     async def validate_experiment(request: Request) -> JSONResponse:
         try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
             body = await request.json()
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
         except Exception:
             return api_error("INVALID_JSON", "Invalid JSON body.")
         try:
-            res = exp_svc.validate_config(body)
+            ver = await asyncio.to_thread(repo.get_dataset_version, str(body.get("dataset_version_id", "")).strip())
+            if ver:
+                await asyncio.to_thread(assert_dataset_owner, repo, owner_id, ver["dataset_id"])
+            res = await asyncio.to_thread(exp_svc.validate_config, body)
             return JSONResponse(
                 {
                     "valid": True,
@@ -43,48 +65,69 @@ def make_experiment_routes(
                     "warnings": res["warnings"],
                 }
             )
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
         except ExperimentValidationError as exc:
             return api_error(exc.code, exc.message, status_code=400, details=exc.details)
 
     async def create_experiment(request: Request) -> JSONResponse:
         try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
             body = await request.json()
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
         except Exception:
             return api_error("INVALID_JSON", "Invalid JSON body.")
         try:
-            res = exp_svc.create_validated_experiment(body)
+            ver = await asyncio.to_thread(repo.get_dataset_version, str(body.get("dataset_version_id", "")).strip())
+            if ver:
+                await asyncio.to_thread(assert_dataset_owner, repo, owner_id, ver["dataset_id"])
+            res = await asyncio.to_thread(exp_svc.create_validated_experiment, body)
             return JSONResponse(res, status_code=201)
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
         except ExperimentValidationError as exc:
             return api_error(exc.code, exc.message, status_code=400, details=exc.details)
 
     async def get_experiment(request: Request) -> JSONResponse:
-        exp = repo.get_experiment(request.path_params["experiment_id"])
-        if not exp:
-            return api_error("EXPERIMENT_NOT_FOUND", "Experiment not found.", status_code=404)
-        runs = repo.list_runs(exp["id"])
-        return JSONResponse({"experiment": exp, "runs": runs})
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            exp = await asyncio.to_thread(assert_experiment_owner, repo, owner_id, request.path_params["experiment_id"])
+            runs = await asyncio.to_thread(repo.list_runs, exp["id"], owner_id)
+            return JSONResponse({"experiment": exp, "runs": runs})
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
 
     async def launch_run(request: Request) -> JSONResponse:
-        exp_id = request.path_params["experiment_id"]
-        exp = repo.get_experiment(exp_id)
-        if not exp:
-            return api_error("EXPERIMENT_NOT_FOUND", "Experiment not found.", status_code=404)
-        run = worker.launch_run(exp_id)
-        return JSONResponse({"run": run}, status_code=202)
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            exp_id = request.path_params["experiment_id"]
+            await asyncio.to_thread(assert_experiment_owner, repo, owner_id, exp_id)
+            run = await asyncio.to_thread(worker.launch_run, exp_id)
+            return JSONResponse({"run": run}, status_code=202)
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
 
     async def list_runs(request: Request) -> JSONResponse:
-        exp_id = request.path_params["experiment_id"]
-        return JSONResponse({"runs": repo.list_runs(exp_id)})
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            exp_id = request.path_params["experiment_id"]
+            await asyncio.to_thread(assert_experiment_owner, repo, owner_id, exp_id)
+            runs = await asyncio.to_thread(repo.list_runs, exp_id, owner_id)
+            return JSONResponse({"runs": runs})
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
 
     async def get_run_status(request: Request) -> JSONResponse:
-        run_id = request.path_params["run_id"]
-        run = repo.get_run(run_id)
-        if not run:
-            return api_error("RUN_NOT_FOUND", "Run not found.", status_code=404)
-        exp = repo.get_experiment(run["experiment_id"])
-        jobs = repo.list_run_jobs(run_id)
-        after_id = int(request.query_params.get("after_event_id", "0"))
-        events = repo.list_run_events(run_id, after_id=after_id)
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            run_id = request.path_params["run_id"]
+            run, exp = await asyncio.to_thread(assert_run_owner, repo, owner_id, run_id)
+            jobs = await asyncio.to_thread(repo.list_run_jobs, run_id)
+            after_id = int(request.query_params.get("after_event_id", "0"))
+            events = await asyncio.to_thread(repo.list_run_events, run_id, after_id)
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
         counts = {
             "total": len(jobs),
             "completed": sum(1 for j in jobs if j["status"] == "COMPLETED"),
@@ -104,31 +147,38 @@ def make_experiment_routes(
         )
 
     async def cancel_run(request: Request) -> JSONResponse:
-        run_id = request.path_params["run_id"]
-        run = repo.get_run(run_id)
-        if not run:
-            return api_error("RUN_NOT_FOUND", "Run not found.", status_code=404)
-        repo.request_cancel_run(run_id)
-        repo.add_run_event(run_id, "WARN", "cancel_requested", "Cancellation requested by user.")
-        return JSONResponse({"run": repo.get_run(run_id)})
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            run_id = request.path_params["run_id"]
+            await asyncio.to_thread(assert_run_owner, repo, owner_id, run_id)
+            await asyncio.to_thread(repo.request_cancel_run, run_id)
+            await asyncio.to_thread(repo.add_run_event, run_id, "WARN", "cancel_requested", "Cancellation requested by user.")
+            run = await asyncio.to_thread(repo.get_run, run_id)
+            return JSONResponse({"run": run})
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
 
     async def retry_failed(request: Request) -> JSONResponse:
-        run_id = request.path_params["run_id"]
-        run = worker.retry_failed(run_id)
-        if not run:
-            return api_error("RUN_NOT_FOUND", "Run not found.", status_code=404)
-        return JSONResponse({"run": run}, status_code=202)
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            run_id = request.path_params["run_id"]
+            await asyncio.to_thread(assert_run_owner, repo, owner_id, run_id)
+            run = await asyncio.to_thread(worker.retry_failed, run_id)
+            return JSONResponse({"run": run}, status_code=202)
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
 
     async def get_run_results(request: Request) -> JSONResponse:
-        run_id = request.path_params["run_id"]
-        run = repo.get_run(run_id)
-        if not run:
-            return api_error("RUN_NOT_FOUND", "Run not found.", status_code=404)
-        exp = repo.get_experiment(run["experiment_id"])
-        jobs = repo.list_run_jobs(run_id)
-        metrics = repo.list_metric_results(run_id)
-        diagnostics = repo.list_diagnostic_results(run_id)
-        artifacts = repo.list_artifacts(run_id)
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            run_id = request.path_params["run_id"]
+            run, exp = await asyncio.to_thread(assert_run_owner, repo, owner_id, run_id)
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
+        jobs = await asyncio.to_thread(repo.list_run_jobs, run_id)
+        metrics = await asyncio.to_thread(repo.list_metric_results, run_id)
+        diagnostics = await asyncio.to_thread(repo.list_diagnostic_results, run_id)
+        artifacts = await asyncio.to_thread(repo.list_artifacts, run_id)
         primary_metric = (exp["configuration"].get("primary_metric", "f1") if exp else "f1")
         mode = (exp["configuration"].get("mode") or exp.get("mode") or "augmentation") if exp else "augmentation"
         has_target = bool(exp["configuration"].get("has_target", bool(exp.get("target_column")))) if exp else True
@@ -229,12 +279,13 @@ def make_experiment_routes(
         )
 
     async def synthetic_explorer_preview(request: Request) -> JSONResponse:
-        run_id = request.path_params["run_id"]
-        run = repo.get_run(run_id)
-        if not run:
-            return api_error("RUN_NOT_FOUND", "Run not found.", status_code=404)
-        exp = repo.get_experiment(run["experiment_id"])
-        version = repo.get_dataset_version(exp["dataset_version_id"]) if exp else None
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            run_id = request.path_params["run_id"]
+            run, exp = await asyncio.to_thread(assert_run_owner, repo, owner_id, run_id)
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
+        version = await asyncio.to_thread(repo.get_dataset_version, exp["dataset_version_id"]) if exp else None
         if not exp or not version:
             return api_error("NOT_FOUND", "Dataset version missing.", status_code=404)
 
@@ -325,25 +376,31 @@ def make_experiment_routes(
         )
 
     async def download_artifact(request: Request) -> JSONResponse | FileResponse:
-        art = repo.get_artifact(request.path_params["artifact_id"])
-        if not art or not Path(art["storage_path"]).exists():
-            return api_error("ARTIFACT_NOT_FOUND", "Artifact not found.", status_code=404)
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            art = await asyncio.to_thread(repo.get_artifact, request.path_params["artifact_id"])
+            if not art or not Path(art["storage_path"]).exists():
+                return api_error("ARTIFACT_NOT_FOUND", "Artifact not found.", status_code=404)
+            if art.get("run_id"):
+                await asyncio.to_thread(assert_run_owner, repo, owner_id, art["run_id"])
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
         fmt = (request.query_params.get("format") or "").strip().lower()
         if fmt == "parquet" and art["artifact_type"] == "synthetic_csv":
             pq_path = Path(art["storage_path"]).with_suffix(".parquet")
             if not pq_path.exists():
-                df_art = pd.read_csv(art["storage_path"])
-                df_art.to_parquet(pq_path, index=False)
+                await asyncio.to_thread(lambda: pd.read_csv(art["storage_path"]).to_parquet(pq_path, index=False))
             pq_name = Path(art["filename"]).with_suffix(".parquet").name
             return FileResponse(pq_path, media_type="application/octet-stream", filename=pq_name)
         return FileResponse(art["storage_path"], media_type=art["mime_type"], filename=art["filename"])
 
     async def export_selected_dataset(request: Request) -> JSONResponse | FileResponse:
-        run_id = request.path_params["run_id"]
-        run = repo.get_run(run_id)
-        if not run:
-            return api_error("RUN_NOT_FOUND", "Run not found.", status_code=404)
-        exp = repo.get_experiment(run["experiment_id"])
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            run_id = request.path_params["run_id"]
+            run, exp = await asyncio.to_thread(assert_run_owner, repo, owner_id, run_id)
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
         fmt = (request.query_params.get("format") or (exp["configuration"].get("export_format", "csv") if exp else "csv")).strip().lower()
         if fmt not in ("csv", "parquet"):
             return api_error("INVALID_EXPORT_FORMAT", "Export format must be csv or parquet.", status_code=400)
@@ -383,21 +440,35 @@ def make_experiment_routes(
         return FileResponse(src_path, media_type="text/csv", filename=chosen["filename"])
 
     async def create_report(request: Request) -> JSONResponse:
-        run_id = request.path_params["run_id"]
         try:
-            rep = rep_svc.generate_html_report(run_id)
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            run_id = request.path_params["run_id"]
+            await asyncio.to_thread(assert_run_owner, repo, owner_id, run_id)
+            rep = await asyncio.to_thread(rep_svc.generate_html_report, run_id)
             return JSONResponse({"report": rep}, status_code=201)
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
         except ValueError as exc:
             return api_error("REPORT_ERROR", str(exc), status_code=404)
 
     async def list_reports(request: Request) -> JSONResponse:
-        return JSONResponse({"reports": repo.list_reports()})
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            reports = await asyncio.to_thread(repo.list_reports, owner_id)
+            return JSONResponse({"reports": reports})
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
 
     async def download_report(request: Request) -> JSONResponse | FileResponse:
-        rep = repo.get_report(request.path_params["report_id"])
-        if not rep or not Path(rep["storage_path"]).exists():
-            return api_error("REPORT_NOT_FOUND", "Report not found.", status_code=404)
-        return FileResponse(rep["storage_path"], media_type="text/html", filename=f"{rep['id']}.html")
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            rep = await asyncio.to_thread(repo.get_report, request.path_params["report_id"])
+            if not rep or not Path(rep["storage_path"]).exists():
+                return api_error("REPORT_NOT_FOUND", "Report not found.", status_code=404)
+            await asyncio.to_thread(assert_run_owner, repo, owner_id, rep["run_id"])
+            return FileResponse(rep["storage_path"], media_type="text/html", filename=f"{rep['id']}.html")
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
 
     return [
         Route("/api/experiments", list_experiments, methods=["GET"]),

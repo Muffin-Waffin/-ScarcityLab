@@ -9,6 +9,13 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from backend.persistence.repository import Repository
+from backend.services.auth_service import (
+    AuthError,
+    assert_conversation_owner,
+    assert_project_owner,
+    assert_run_owner,
+    resolve_owner_id,
+)
 from backend.services.errors import api_error
 from backend.services.experiment_service import ExperimentService, ExperimentValidationError
 from backend.services.langgraph_agent import resume_langgraph_approval
@@ -23,36 +30,58 @@ def make_conversation_routes(
     exp_svc: ExperimentService,
 ) -> list[Route]:
     async def list_conversations(request: Request) -> JSONResponse:
-        pid = request.query_params.get("project_id")
-        return JSONResponse({"conversations": repo.list_conversations(pid)})
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            pid = request.query_params.get("project_id")
+            if pid:
+                await asyncio.to_thread(assert_project_owner, repo, owner_id, pid)
+            convs = await asyncio.to_thread(repo.list_conversations, pid, owner_id)
+            return JSONResponse({"conversations": convs})
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
 
     async def create_conversation(request: Request) -> JSONResponse:
         try:
-            body = await request.json()
-        except Exception:
-            body = {}
-        pid = str(body.get("project_id") or repo.ensure_default_project()["id"])
-        if not repo.get_project(pid):
-            return api_error("PROJECT_NOT_FOUND", "Project not found.", status_code=404)
-        title = str(body.get("title") or "New Research Session")
-        conv = repo.create_conversation(pid, title)
-        return JSONResponse({"conversation": conv}, status_code=201)
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            req_pid = body.get("project_id")
+            if req_pid:
+                await asyncio.to_thread(assert_project_owner, repo, owner_id, str(req_pid))
+                pid = str(req_pid)
+            else:
+                def_proj = await asyncio.to_thread(repo.ensure_default_project, owner_id)
+                pid = def_proj["id"]
+            title = str(body.get("title") or "New Research Session")
+            conv = await asyncio.to_thread(repo.create_conversation, pid, title)
+            return JSONResponse({"conversation": conv}, status_code=201)
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
 
     async def get_conversation(request: Request) -> JSONResponse:
-        cid = request.path_params["conversation_id"]
-        conv = repo.get_conversation(cid)
-        if not conv:
-            return api_error("CONVERSATION_NOT_FOUND", "Conversation not found.", status_code=404)
-        messages = repo.list_messages(cid)
-        return JSONResponse({"conversation": conv, "messages": messages})
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            cid = request.path_params["conversation_id"]
+            conv = await asyncio.to_thread(assert_conversation_owner, repo, owner_id, cid)
+            messages = await asyncio.to_thread(repo.list_messages, cid)
+            return JSONResponse({"conversation": conv, "messages": messages})
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
 
     async def patch_conversation(request: Request) -> JSONResponse:
-        cid = request.path_params["conversation_id"]
         try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            cid = request.path_params["conversation_id"]
+            await asyncio.to_thread(assert_conversation_owner, repo, owner_id, cid)
             body = await request.json()
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
         except Exception:
             return api_error("INVALID_JSON", "Invalid JSON body.")
-        conv = repo.update_conversation(
+        conv = await asyncio.to_thread(
+            repo.update_conversation,
             cid,
             title=body.get("title"),
             active_dataset_id=body.get("active_dataset_id"),
@@ -60,28 +89,37 @@ def make_conversation_routes(
             active_experiment_id=body.get("active_experiment_id"),
             active_run_id=body.get("active_run_id"),
         )
-        if not conv:
-            return api_error("CONVERSATION_NOT_FOUND", "Conversation not found.", status_code=404)
         return JSONResponse({"conversation": conv})
 
     async def delete_conversation(request: Request) -> JSONResponse:
-        cid = request.path_params["conversation_id"]
-        if not repo.delete_conversation(cid):
-            return api_error("CONVERSATION_NOT_FOUND", "Conversation not found.", status_code=404)
-        return JSONResponse({"deleted": True})
+        try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            cid = request.path_params["conversation_id"]
+            await asyncio.to_thread(assert_conversation_owner, repo, owner_id, cid)
+            await asyncio.to_thread(repo.delete_conversation, cid)
+            return JSONResponse({"deleted": True})
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
 
     async def post_message(request: Request) -> JSONResponse:
-        cid = request.path_params["conversation_id"]
         try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            cid = request.path_params["conversation_id"]
+            await asyncio.to_thread(assert_conversation_owner, repo, owner_id, cid)
             body = await request.json()
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
         except Exception:
             return api_error("INVALID_JSON", "Invalid JSON body.")
         content = str(body.get("content", "")).strip()
         if not content:
             return api_error("EMPTY_MESSAGE", "Message content cannot be empty.")
         try:
-            res = orchestrator.handle_user_message(
-                cid, content, attached_version_id=body.get("attached_version_id")
+            res = await asyncio.to_thread(
+                orchestrator.handle_user_message,
+                cid,
+                content,
+                body.get("attached_version_id"),
             )
             return JSONResponse(res, status_code=201)
         except ToolAccessError as exc:
@@ -90,9 +128,13 @@ def make_conversation_routes(
             return api_error("NOT_FOUND", str(exc), status_code=404)
 
     async def stream_message(request: Request) -> JSONResponse | StreamingResponse:
-        cid = request.path_params["conversation_id"]
         try:
+            owner_id = await asyncio.to_thread(resolve_owner_id, request, repo)
+            cid = request.path_params["conversation_id"]
+            await asyncio.to_thread(assert_conversation_owner, repo, owner_id, cid)
             body = await request.json()
+        except AuthError as exc:
+            return api_error(exc.code, exc.message, status_code=exc.status_code)
         except Exception:
             return api_error("INVALID_JSON", "Invalid JSON body.")
         content = str(body.get("content", "")).strip()

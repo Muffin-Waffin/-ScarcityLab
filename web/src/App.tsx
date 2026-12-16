@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { ThemeModal, type ThemeModalConfig } from './components/ThemeModal';
 import { ArtifactWorkspace } from './features/ArtifactWorkspace';
+import { AuthGate } from './features/AuthGate';
 import { ExperimentConfigCard } from './features/ExperimentConfigCard';
 import { LandingPage } from './features/LandingPage';
-import { api } from './lib/api';
+import { api, getAuthToken, setAuthToken } from './lib/api';
 import type { Project, ThemeMode } from './lib/types';
 
 const SUGGESTED_PROMPTS = [
@@ -100,6 +101,11 @@ export function App() {
   const [error, setError] = useState('');
   const [modal, setModal] = useState<ThemeModalConfig | null>(null);
 
+  const [currentUser, setCurrentUser] = useState<{ id: string; email: string; name: string } | null>(null);
+  const [authLoaded, setAuthLoaded] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [showAuthModal, setShowAuthModal] = useState(false);
+
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('scarcitylab-theme', theme);
@@ -173,8 +179,55 @@ export function App() {
   }
 
   useEffect(() => {
-    refreshSidebar().catch((e) => setError(e.message));
+    const hash = window.location.hash;
+    if (hash.includes('?')) {
+      const q = new URLSearchParams(hash.split('?')[1]);
+      const oauthTok = q.get('oauth_token');
+      const oErr = q.get('auth_error');
+      if (oauthTok) {
+        setAuthToken(oauthTok);
+        window.location.hash = '#/workbench';
+      } else if (oErr) {
+        setAuthError(oErr);
+        window.location.hash = '#/workbench';
+      }
+    }
+
+    api
+      .authMe()
+      .then((res) => {
+        setCurrentUser(res.user || null);
+        setAuthLoaded(true);
+        if (res.user) {
+          refreshSidebar().catch((e) => setError(e.message));
+        }
+      })
+      .catch(() => {
+        setAuthLoaded(true);
+      });
   }, []);
+
+  async function handleAuthSuccess(user: { id: string; email: string; name: string }) {
+    localStorage.removeItem('scarcitylab-conv-id');
+    localStorage.removeItem('scarcitylab-last-version-id');
+    setCurrentUser(user);
+    setAuthError('');
+    setShowAuthModal(false);
+    setActiveProjectId('');
+    setActiveConv(null);
+    setMessages([]);
+    await refreshSidebar();
+  }
+
+  async function handleLogout() {
+    await api.authLogout().catch(() => {});
+    localStorage.removeItem('scarcitylab-conv-id');
+    localStorage.removeItem('scarcitylab-last-version-id');
+    setCurrentUser(null);
+    setActiveProjectId('');
+    setActiveConv(null);
+    setMessages([]);
+  }
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -315,9 +368,12 @@ export function App() {
       setMessages((prev) => [...prev, tempUserMsg]);
       setStreamingText('');
 
+      const tok = getAuthToken();
+      const streamHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (tok) streamHeaders['Authorization'] = `Bearer ${tok}`;
       const res = await fetch(`/api/conversations/${convId}/messages/stream`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: streamHeaders,
         body: JSON.stringify({
           content,
           attached_version_id: attachedVersion?.id || null,
@@ -409,6 +465,20 @@ export function App() {
             void sendMessage(opts.prompt, true);
           }
         }}
+      />
+    );
+  }
+
+  if (authLoaded && (!currentUser || showAuthModal)) {
+    return (
+      <AuthGate
+        allowCancel={true}
+        initialError={authError}
+        onCancel={() => {
+          setShowAuthModal(false);
+          if (!currentUser) navigateTo('landing');
+        }}
+        onAuthenticated={handleAuthSuccess}
       />
     );
   }
@@ -669,24 +739,40 @@ export function App() {
           </div>
         </div>
 
-        {/* Minimal Footer */}
-        <div className="wb-sidebar__foot">
-          <button
-            type="button"
-            className="btn btn--outline"
-            style={{ flex: 1, height: 28, fontSize: 11.5 }}
-            onClick={() => navigateTo('landing')}
-          >
-            Overview
-          </button>
-          <button
-            type="button"
-            className="btn btn--outline"
-            style={{ flex: 1, height: 28, fontSize: 11.5 }}
-            onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-          >
-            {theme === 'light' ? 'Dark' : 'Light'}
-          </button>
+        {/* Minimal Footer + User Account */}
+        <div className="wb-sidebar__foot" style={{ flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 6 }}>
+            <span style={{ fontSize: 11.5, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={currentUser?.email || 'Local Workspace'}>
+              {currentUser ? currentUser.name : 'Local Workspace'}
+            </span>
+            {currentUser ? (
+              <button type="button" className="wb-text-btn" onClick={handleLogout}>
+                Sign out
+              </button>
+            ) : (
+              <button type="button" className="wb-text-btn" onClick={() => setShowAuthModal(true)}>
+                Sign in
+              </button>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 8, width: '100%' }}>
+            <button
+              type="button"
+              className="btn btn--outline"
+              style={{ flex: 1, height: 28, fontSize: 11.5 }}
+              onClick={() => navigateTo('landing')}
+            >
+              Landing
+            </button>
+            <button
+              type="button"
+              className="btn btn--outline"
+              style={{ flex: 1, height: 28, fontSize: 11.5 }}
+              onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+            >
+              {theme === 'light' ? 'Dark' : 'Light'}
+            </button>
+          </div>
         </div>
       </aside>
 

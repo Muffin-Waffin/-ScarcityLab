@@ -1,0 +1,16 @@
+[Unit]
+Description=ScarcityLab ASGI Backend & Frontend Server
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/scarcitylab
+Environment="MPLCONFIGDIR=/tmp/matplotlib"
+EnvironmentFile=/opt/scarcitylab/.env
+ExecStart=/opt/scarcitylab/.venv/bin/uvicorn backend.server:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

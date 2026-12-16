@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ThemeModal, type ThemeModalConfig } from '../components/ThemeModal';
-import { api } from '../lib/api';
+import { api, getAuthToken } from '../lib/api';
 import type { Dataset, DatasetVersion, SchemaColumn } from '../lib/types';
 
 export function DatasetsPage({
@@ -80,6 +80,8 @@ export function DatasetsPage({
       setError('Network error during CSV upload.');
     };
     xhr.open('POST', '/api/datasets/upload');
+    const tok = getAuthToken();
+    if (tok) xhr.setRequestHeader('Authorization', `Bearer ${tok}`);
     xhr.send(fd);
   }
 

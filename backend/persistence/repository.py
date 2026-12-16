@@ -24,26 +24,29 @@ class Repository:
         self.db_path = db_path
 
     # ---- Projects ----
-    def list_projects(self) -> list[dict[str, Any]]:
+    def list_projects(self, owner_id: str | None = None) -> list[dict[str, Any]]:
         with get_connection(self.db_path) as conn:
-            rows = conn.execute(
-                """
+            sql = """
                 SELECT p.*,
                        (SELECT COUNT(*) FROM datasets d WHERE d.project_id = p.id) AS dataset_count,
                        (SELECT COUNT(*) FROM experiments e WHERE e.project_id = p.id) AS experiment_count
                 FROM projects p
-                ORDER BY p.updated_at DESC
-                """
-            ).fetchall()
+            """
+            params: tuple[Any, ...] = ()
+            if owner_id is not None:
+                sql += " WHERE p.owner_id = ?"
+                params = (owner_id,)
+            sql += " ORDER BY p.updated_at DESC"
+            rows = conn.execute(sql, params).fetchall()
             return [dict(r) for r in rows]
 
-    def create_project(self, name: str, description: str = "") -> dict[str, Any]:
+    def create_project(self, name: str, description: str = "", owner_id: str = "default") -> dict[str, Any]:
         pid = new_id("proj")
         now = utc_now()
         with get_connection(self.db_path) as conn:
             conn.execute(
-                "INSERT INTO projects (id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                (pid, name.strip(), description.strip(), now, now),
+                "INSERT INTO projects (id, name, description, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (pid, name.strip(), description.strip(), owner_id, now, now),
             )
         return self.get_project(pid)  # type: ignore[return-value]
 
@@ -70,17 +73,18 @@ class Repository:
             cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
             return cur.rowcount > 0
 
-    def ensure_default_project(self) -> dict[str, Any]:
-        projects = self.list_projects()
+    def ensure_default_project(self, owner_id: str = "default") -> dict[str, Any]:
+        projects = self.list_projects(owner_id=owner_id)
         if projects:
             return projects[0]
         return self.create_project(
             "Default Scarcity Research",
-            "Primary workspace for tabular binary-classification scarcity experiments.",
+            "Primary workspace for tabular synthetic data & scarcity experiments.",
+            owner_id=owner_id,
         )
 
     # ---- Datasets & Versions ----
-    def list_datasets(self, project_id: str | None = None) -> list[dict[str, Any]]:
+    def list_datasets(self, project_id: str | None = None, owner_id: str | None = None) -> list[dict[str, Any]]:
         with get_connection(self.db_path) as conn:
             sql = """
                 SELECT d.*,
@@ -90,6 +94,7 @@ class Repository:
                        dv.column_count,
                        dv.pii_scan_json
                 FROM datasets d
+                JOIN projects p ON p.id = d.project_id
                 LEFT JOIN dataset_versions dv
                   ON dv.id = (
                     SELECT id FROM dataset_versions
@@ -97,12 +102,18 @@ class Repository:
                     ORDER BY version_number DESC LIMIT 1
                   )
             """
-            params: tuple[Any, ...] = ()
+            clauses: list[str] = []
+            params_list: list[Any] = []
             if project_id:
-                sql += " WHERE d.project_id = ?"
-                params = (project_id,)
+                clauses.append("d.project_id = ?")
+                params_list.append(project_id)
+            if owner_id is not None:
+                clauses.append("p.owner_id = ?")
+                params_list.append(owner_id)
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
             sql += " ORDER BY d.created_at DESC"
-            rows = conn.execute(sql, params).fetchall()
+            rows = conn.execute(sql, tuple(params_list)).fetchall()
             out = []
             for r in rows:
                 item = dict(r)
@@ -243,11 +254,12 @@ class Repository:
         return row
 
     # ---- Experiments ----
-    def list_experiments(self, project_id: str | None = None) -> list[dict[str, Any]]:
+    def list_experiments(self, project_id: str | None = None, owner_id: str | None = None) -> list[dict[str, Any]]:
         with get_connection(self.db_path) as conn:
             sql = """
                 SELECT e.*,
                        p.name AS project_name,
+                       p.owner_id AS owner_id,
                        d.name AS dataset_name,
                        dv.version_number AS dataset_version_number,
                        (SELECT id FROM experiment_runs r WHERE r.experiment_id = e.id ORDER BY r.created_at DESC LIMIT 1) AS latest_run_id,
@@ -257,12 +269,18 @@ class Repository:
                 JOIN dataset_versions dv ON dv.id = e.dataset_version_id
                 JOIN datasets d ON d.id = dv.dataset_id
             """
-            params: tuple[Any, ...] = ()
+            clauses: list[str] = []
+            params_list: list[Any] = []
             if project_id:
-                sql += " WHERE e.project_id = ?"
-                params = (project_id,)
+                clauses.append("e.project_id = ?")
+                params_list.append(project_id)
+            if owner_id is not None:
+                clauses.append("p.owner_id = ?")
+                params_list.append(owner_id)
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
             sql += " ORDER BY e.updated_at DESC"
-            rows = conn.execute(sql, params).fetchall()
+            rows = conn.execute(sql, tuple(params_list)).fetchall()
             out = []
             for r in rows:
                 item = dict(r)
@@ -372,15 +390,26 @@ class Repository:
             item["cancel_requested"] = bool(item["cancel_requested"])
             return item
 
-    def list_runs(self, experiment_id: str | None = None) -> list[dict[str, Any]]:
+    def list_runs(self, experiment_id: str | None = None, owner_id: str | None = None) -> list[dict[str, Any]]:
         with get_connection(self.db_path) as conn:
-            sql = "SELECT * FROM experiment_runs"
-            params: tuple[Any, ...] = ()
+            sql = """
+                SELECT er.*
+                FROM experiment_runs er
+                JOIN experiments e ON e.id = er.experiment_id
+                JOIN projects p ON p.id = e.project_id
+            """
+            clauses: list[str] = []
+            params_list: list[Any] = []
             if experiment_id:
-                sql += " WHERE experiment_id = ?"
-                params = (experiment_id,)
-            sql += " ORDER BY created_at DESC"
-            rows = conn.execute(sql, params).fetchall()
+                clauses.append("er.experiment_id = ?")
+                params_list.append(experiment_id)
+            if owner_id is not None:
+                clauses.append("p.owner_id = ?")
+                params_list.append(owner_id)
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
+            sql += " ORDER BY er.created_at DESC"
+            rows = conn.execute(sql, tuple(params_list)).fetchall()
             out = []
             for r in rows:
                 item = dict(r)
@@ -660,17 +689,21 @@ class Repository:
             row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
             return dict(row) if row else None
 
-    def list_reports(self) -> list[dict[str, Any]]:
+    def list_reports(self, owner_id: str | None = None) -> list[dict[str, Any]]:
         with get_connection(self.db_path) as conn:
-            rows = conn.execute(
-                """
+            sql = """
                 SELECT rep.*, er.experiment_id, e.name AS experiment_name
                 FROM reports rep
                 JOIN experiment_runs er ON er.id = rep.run_id
                 JOIN experiments e ON e.id = er.experiment_id
-                ORDER BY rep.created_at DESC
-                """
-            ).fetchall()
+                JOIN projects p ON p.id = e.project_id
+            """
+            params: tuple[Any, ...] = ()
+            if owner_id is not None:
+                sql += " WHERE p.owner_id = ?"
+                params = (owner_id,)
+            sql += " ORDER BY rep.created_at DESC"
+            rows = conn.execute(sql, params).fetchall()
             return [dict(r) for r in rows]
 
     # ---- Settings ----
@@ -702,7 +735,7 @@ class Repository:
         return self.get_settings()
 
     # ---- Conversations, Messages & Approvals ----
-    def list_conversations(self, project_id: str | None = None) -> list[dict[str, Any]]:
+    def list_conversations(self, project_id: str | None = None, owner_id: str | None = None) -> list[dict[str, Any]]:
         with get_connection(self.db_path) as conn:
             sql = """
                 SELECT c.*, p.name AS project_name,
@@ -710,12 +743,18 @@ class Repository:
                 FROM conversations c
                 JOIN projects p ON p.id = c.project_id
             """
-            params: tuple[Any, ...] = ()
+            clauses: list[str] = []
+            params_list: list[Any] = []
             if project_id:
-                sql += " WHERE c.project_id = ?"
-                params = (project_id,)
+                clauses.append("c.project_id = ?")
+                params_list.append(project_id)
+            if owner_id is not None:
+                clauses.append("p.owner_id = ?")
+                params_list.append(owner_id)
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
             sql += " ORDER BY c.updated_at DESC"
-            rows = conn.execute(sql, params).fetchall()
+            rows = conn.execute(sql, tuple(params_list)).fetchall()
             out = []
             for r in rows:
                 item = dict(r)
@@ -935,3 +974,74 @@ class Repository:
             item["per_classifier"] = json.loads(item.pop("per_classifier_json"))
             item["rankings"] = json.loads(item.pop("rankings_json"))
             return item
+
+    # ---- Users & Sessions ----
+    def create_user(
+        self, email: str, name: str, password_hash: str, salt: str, oauth_provider: str = "local"
+    ) -> dict[str, Any]:
+        uid = new_id("usr")
+        now = utc_now()
+        with get_connection(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO users (id, email, name, password_hash, salt, oauth_provider, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (uid, email.strip().lower(), name.strip(), password_hash, salt, oauth_provider, now),
+            )
+        return self.get_user_by_id(uid)  # type: ignore[return-value]
+
+    def save_oauth_state(self, state: str, provider: str) -> None:
+        with get_connection(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO oauth_states (state, provider, created_at) VALUES (?, ?, ?)",
+                (state, provider, utc_now()),
+            )
+
+    def consume_oauth_state(self, state: str, provider: str) -> bool:
+        with get_connection(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT state FROM oauth_states WHERE state = ? AND provider = ?",
+                (state, provider),
+            ).fetchone()
+            if not row:
+                return False
+            conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
+            return True
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        with get_connection(self.db_path) as conn:
+            row = conn.execute("SELECT * FROM users WHERE email = ?", (email.strip().lower(),)).fetchone()
+            return dict(row) if row else None
+
+    def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
+        with get_connection(self.db_path) as conn:
+            row = conn.execute("SELECT id, email, name, created_at FROM users WHERE id = ?", (user_id,)).fetchone()
+            return dict(row) if row else None
+
+    def create_user_session(self, token: str, user_id: str, expires_at: str) -> None:
+        with get_connection(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO user_sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (token, user_id, utc_now(), expires_at),
+            )
+
+    def get_user_by_session_token(self, token: str) -> dict[str, Any] | None:
+        with get_connection(self.db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT u.id, u.email, u.name, u.created_at, s.expires_at
+                FROM user_sessions s
+                JOIN users u ON u.id = s.user_id
+                WHERE s.token = ?
+                """,
+                (token,),
+            ).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            if item["expires_at"] < utc_now():
+                conn.execute("DELETE FROM user_sessions WHERE token = ?", (token,))
+                return None
+            return {"id": item["id"], "email": item["email"], "name": item["name"], "created_at": item["created_at"]}
+
+    def delete_user_session(self, token: str) -> None:
+        with get_connection(self.db_path) as conn:
+            conn.execute("DELETE FROM user_sessions WHERE token = ?", (token,))
