@@ -117,9 +117,14 @@ export interface Experiment {
   dataset_version_id: string;
   name: string;
   description: string;
+  mode?: 'augmentation' | 'standalone';
   target_column: string;
   positive_class: string;
   configuration: {
+    mode?: 'augmentation' | 'standalone';
+    has_target?: boolean;
+    requested_rows?: number | null;
+    export_format?: 'csv' | 'parquet';
     excluded_columns: string[];
     scarcity_levels: number[];
     generators: string[];

@@ -255,7 +255,12 @@ class ResearchTools:
         diagnostics = self.repo.list_diagnostic_results(run_id)
         artifacts = self.repo.list_artifacts(run_id)
         primary_metric = exp["configuration"].get("primary_metric", "f1")
-        rec = evaluate_recommendations(run, jobs, metrics, diagnostics, primary_metric=primary_metric)
+        mode = exp["configuration"].get("mode") or exp.get("mode") or "augmentation"
+        has_target = bool(exp["configuration"].get("has_target", bool(exp.get("target_column"))))
+        rec = evaluate_recommendations(
+            run, jobs, metrics, diagnostics, primary_metric=primary_metric, mode=mode, has_target=has_target
+        )
+        selection = self.repo.get_candidate_selection(run_id)
 
         # Aggregate curve points
         m_by_job: dict[str, dict[str, Any]] = {}
@@ -281,10 +286,31 @@ class ResearchTools:
         return {
             "run": run,
             "experiment": exp,
+            "mode": mode,
+            "has_target": has_target,
             "recommendation": rec,
+            "selection": selection,
             "aggregated_curves": aggregated,
             "diagnostics": diagnostics,
             "artifacts": artifacts,
+        }
+
+    def select_candidate(self, project_id: str, run_id: str) -> dict[str, Any]:
+        res = self.get_experiment_results(project_id, run_id)
+        return res.get("selection") or {
+            "selected_candidate": res["recommendation"].get("recommended_strategy"),
+            "rankings": res["recommendation"].get("all_strategies", []),
+            "explanation": res["recommendation"].get("conclusion_narrative", ""),
+        }
+
+    def compare_candidates(self, project_id: str, run_id: str) -> dict[str, Any]:
+        res = self.get_experiment_results(project_id, run_id)
+        sel = res.get("selection") or {}
+        return {
+            "run_id": run_id,
+            "mode": res.get("mode", "augmentation"),
+            "selection_policy": sel.get("selection_policy") or res["recommendation"].get("selection_policy"),
+            "rankings": sel.get("rankings") or res["recommendation"].get("all_strategies", []),
         }
 
     def compare_experiments(self, project_id: str, run_ids: list[str]) -> list[dict[str, Any]]:

@@ -66,6 +66,9 @@ export function DatasetsPage({
           setError(res?.error?.message || 'Upload failed.');
           return;
         }
+        if (res?.version?.id) {
+          localStorage.setItem('scarcitylab-last-version-id', res.version.id);
+        }
         await loadList();
         onNavigate(`#/app/datasets/${res.dataset.id}`);
       } catch {
@@ -85,6 +88,9 @@ export function DatasetsPage({
     setStatusMsg(`Registering ${name}...`);
     try {
       const res = await api.registerSample(name);
+      if (res?.version?.id) {
+        localStorage.setItem('scarcitylab-last-version-id', res.version.id);
+      }
       await loadList();
       onNavigate(`#/app/datasets/${res.dataset.id}`);
     } catch (err: any) {
@@ -222,12 +228,15 @@ export function DatasetsPage({
             {activeVer.row_count} rows · {activeVer.column_count} columns · SHA-256: <code className="tabular">{activeVer.sha256.slice(0, 12)}</code>
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 10 }}>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <button type="button" className="btn btn--outline" onClick={() => onNavigate('#/app/datasets')}>
             ← All datasets
           </button>
-          <button type="button" className="btn btn--primary" onClick={() => onNavigate(`#/app/experiments/new?version=${activeVer.id}`)}>
-            Create experiment →
+          <button type="button" className="btn btn--primary" onClick={() => onNavigate(`#/app/experiments/new?mode=standalone&version=${activeVer.id}`)}>
+            Generate Synthetic Data →
+          </button>
+          <button type="button" className="btn btn--outline" onClick={() => onNavigate(`#/app/experiments/new?mode=augmentation&version=${activeVer.id}`)}>
+            Test Augmentation →
           </button>
         </div>
       </div>

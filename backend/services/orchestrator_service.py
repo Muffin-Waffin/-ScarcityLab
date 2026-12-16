@@ -189,10 +189,12 @@ class ResearchOrchestrator:
                     f"Next, ask me to **design an experiment** (e.g. *\"Compare Gaussian Copula, CTGAN, TVAE, and SMOTE at 10%, 25%, and 50% scarcity\"*) to test it empirically."
                 )
 
-        # 3. Intent: Design / Create / Propose Experiment
-        elif any(k in text_lower for k in ("design an experiment", "compare", "create experiment", "run an experiment", "scarcity", "augment")) and (
-            any(k in text_lower for k in ("gaussian", "ctgan", "tvae", "smote", "10%", "25%", "50%", "75%", "design", "test synthetic"))
-        ) and not any(k in text_lower for k in ("which method", "performed best", "are we sure", "why did")):
+        # 3. Intent: Design / Create / Propose Experiment (Augmentation Lab or Standalone Studio)
+        elif (
+            any(k in text_lower for k in ("design an experiment", "compare", "create experiment", "run an experiment", "scarcity", "augment", "standalone", "generate "))
+            and any(k in text_lower for k in ("gaussian", "ctgan", "tvae", "smote", "10%", "25%", "50%", "75%", "design", "test synthetic", "standalone", "records", "rows", "tstr"))
+            and not any(k in text_lower for k in ("which method", "performed best", "are we sure", "why did"))
+        ):
             ver_id = conv.get("active_version_id")
             if not ver_id:
                 ds_list = self.repo.list_datasets(project_id)
@@ -210,6 +212,10 @@ class ResearchOrchestrator:
             assert ver is not None
             ds = self.repo.get_dataset(ver["dataset_id"])
 
+            is_standalone = any(k in text_lower for k in ("standalone", "independent", "tstr", "records", "rows")) and "scarcity" not in text_lower
+            row_match = re.search(r"(\d{2,6})\s*(?:synthetic\s*)?(?:records|rows|samples)", text_lower)
+            requested_rows = int(row_match.group(1)) if row_match else max(100, ver["row_count"])
+
             # Parse parameters from natural language
             parsed_gens = []
             for g, kw in (
@@ -221,7 +227,7 @@ class ResearchOrchestrator:
                 if any(k in text_lower for k in kw):
                     parsed_gens.append(g)
             if "all four" in text_lower or "all 4" in text_lower or not parsed_gens:
-                parsed_gens = ["gaussian_copula", "ctgan", "tvae", "smote"]
+                parsed_gens = ["gaussian_copula", "ctgan", "tvae"] if is_standalone else ["gaussian_copula", "ctgan", "tvae", "smote"]
 
             pct_matches = re.findall(r"(\d{1,2})\s*%", text_lower)
             scarcity_levels = sorted({int(p) / 100.0 for p in pct_matches if 5 <= int(p) <= 95})
@@ -244,31 +250,36 @@ class ResearchOrchestrator:
                 classifiers = ["logistic_regression", "random_forest", "xgboost"]
 
             bins = ver["profile"]["overview"].get("binary_candidates", [])
-            target_col = "target" if "target" in bins else (bins[0] if bins else "target")
+            no_target = "no target" in text_lower or "without target" in text_lower or "unlabeled" in text_lower
+            target_col = None if no_target else ("target" if "target" in bins else (bins[0] if bins else None))
             td = ver["profile"]["overview"].get("target_distribution")
             pos_class = "1"
-            if td and td.get("counts"):
+            if target_col and td and td.get("counts"):
                 keys = list(td["counts"].keys())
                 pos_class = "1" if "1" in keys else keys[-1]
 
             balancing = "minority_50_50" if ("balance" in text_lower or "imbalance" in text_lower) else "preserve"
 
-            payload = {
+            payload: dict[str, Any] = {
                 "dataset_version_id": ver_id,
-                "name": f"{ds['name']} Augmentation Study" if ds else "Scarcity Augmentation Study",
+                "mode": "standalone" if is_standalone else "augmentation",
+                "name": f"{ds['name']} {'Standalone Studio' if is_standalone else 'Augmentation Study'}" if ds else "ScarcityLab Study",
                 "description": user_text.strip()[:240],
                 "target_column": target_col,
-                "positive_class": pos_class,
-                "scarcity_levels": scarcity_levels,
+                "positive_class": pos_class if target_col else "",
                 "generators": parsed_gens,
-                "synthetic_ratios": ratios,
-                "balancing_mode": balancing,
-                "classifiers": classifiers,
-                "repetitions": 2,
+                "classifiers": classifiers if target_col else [],
+                "repetitions": 1 if is_standalone else 2,
                 "epochs": 30,
                 "primary_metric": "f1",
                 "master_seed": 42,
             }
+            if is_standalone:
+                payload["requested_rows"] = requested_rows
+            else:
+                payload["scarcity_levels"] = scarcity_levels
+                payload["synthetic_ratios"] = ratios
+                payload["balancing_mode"] = balancing
 
             try:
                 created = self.tools.create_experiment(project_id, payload)
@@ -292,14 +303,23 @@ class ResearchOrchestrator:
                         "warnings": created["warnings"],
                     }
                 )
+                mode_title = "Standalone Studio" if is_standalone else "Augmentation Lab"
+                target_line = f"`{target_col}` (positive class: `{pos_class}`)" if target_col else "None (Targetless quality/fidelity/privacy evaluation)"
+                scope_line = (
+                    f"- **Requested output rows:** {requested_rows} synthetic records"
+                    if is_standalone
+                    else f"- **Training-data availability:** {', '.join(f'{int(s*100)}%' for s in scarcity_levels)} of development training fold | Ratios: {', '.join(f'{r}x' for r in ratios)}"
+                )
+                clf_line = f"{', '.join(classifiers)}" if target_col else "None (targetless)"
                 reply = (
-                    f"I have prepared and validated a controlled experiment configuration on **{ds['name']}** (`v{ver['version_number']}`), "
+                    f"I have prepared and validated a **{mode_title}** experiment configuration on **{ds['name']}** (`v{ver['version_number']}`), "
                     f"and it is **awaiting your approval** before execution.\n\n"
                     f"### Proposed Design\n"
-                    f"- **Target:** `{target_col}` (positive class: `{pos_class}`)\n"
-                    f"- **Scarcity levels:** {', '.join(f'{int(s*100)}%' for s in scarcity_levels)} of the development training fold\n"
-                    f"- **Generators:** {', '.join(parsed_gens)} at ratios {', '.join(f'{r}x' for r in ratios)}\n"
-                    f"- **Classifiers:** {', '.join(classifiers)} across **2 repetitions** ({matrix['total_jobs']} total jobs)\n"
+                    f"- **Mode:** {mode_title}\n"
+                    f"- **Target:** {target_line}\n"
+                    f"{scope_line}\n"
+                    f"- **Generators:** {', '.join(parsed_gens)}\n"
+                    f"- **Classifiers:** {clf_line} ({matrix['total_jobs']} total jobs)\n"
                     f"- **Protocol:** {matrix['protocol']}\n\n"
                     f"Review or adjust the configuration card below, then click **Approve & Launch** to execute."
                 )

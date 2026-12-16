@@ -1,0 +1,13 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+.env
+web/node_modules
+results/dataset_versions
+results/artifacts
+results/reports
+results/scarcitylab.db*
+results/studio_outputs

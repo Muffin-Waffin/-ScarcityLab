@@ -65,14 +65,17 @@ export function App() {
   const [view, setView] = useState<'landing' | 'workbench'>(() =>
     window.location.hash.startsWith('#/workbench') ? 'workbench' : 'landing'
   );
-  const [activeTab, setActiveTab] = useState<'chat' | 'artifacts' | 'experiments'>('chat');
-  const [expArtifact, setExpArtifact] = useState<any>({ type: 'workspace_experiments', title: 'Experiments' });
+  const [activePillar, setActivePillar] = useState<'overview' | 'generation' | 'testing' | 'assistant'>('overview');
+  const [genArtifact, setGenArtifact] = useState<any>({ type: 'workspace_experiment_new', mode: 'standalone', title: 'Generate Dataset' });
+  const [testArtifact, setTestArtifact] = useState<any>({ type: 'workspace_experiments', title: 'Experiments' });
+  const [overviewArtifact, setOverviewArtifact] = useState<any>({ type: 'workspace_overview', title: 'Overview' });
   const [theme, setTheme] = useState<ThemeMode>(() =>
     localStorage.getItem('scarcitylab-theme') === 'dark' ? 'dark' : 'light'
   );
 
-  // Collapsible & Resizable sidebar
+  // Collapsible & Resizable sidebar + Research Assistant drawer
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const [leftWidth, setLeftWidth] = useState(() =>
     readSavedWidth('scarcitylab-left-w', DEFAULT_LEFT_W, 210, 400)
   );
@@ -87,7 +90,6 @@ export function App() {
   const [conversations, setConversations] = useState<any[]>([]);
   const [activeConv, setActiveConv] = useState<any>(null);
   const [messages, setMessages] = useState<any[]>([]);
-  const [activeArtifact, setActiveArtifact] = useState<any>(null);
 
   const [input, setInput] = useState('');
   const [streamingText, setStreamingText] = useState('');
@@ -156,8 +158,8 @@ export function App() {
     const demo = (ov.recent_runs || []).find((r: any) => r.is_demo);
     if (demo) {
       setDemoRunId(demo.id);
-      setActiveArtifact((prev: any) =>
-        prev || { type: 'scarcity_curve', run_id: demo.id, title: 'Sample Experiment: credit_g' }
+      setTestArtifact((prev: any) =>
+        prev?.run_id ? prev : { type: 'scarcity_curve', run_id: demo.id, title: 'Sample Experiment: credit_g' }
       );
     }
 
@@ -189,7 +191,12 @@ export function App() {
     for (let i = msgs.length - 1; i >= 0; i--) {
       const arts = (msgs[i].artifacts || []).filter((a: any) => a.type !== 'dataset_attachment');
       if (arts.length) {
-        setActiveArtifact(arts[0]);
+        const a = arts[0];
+        if (['dataset_profile', 'workspace_datasets', 'synthetic_explorer', 'workspace_exports'].includes(a.type)) {
+          setGenArtifact(a);
+        } else {
+          setTestArtifact(a);
+        }
         break;
       }
     }
@@ -199,7 +206,6 @@ export function App() {
     const pid = activeProjectId || projects[0]?.id;
     const res = await api.createConversation(pid, 'New Research Session');
     await refreshSidebar(res.conversation.id);
-    setActiveArtifact(null);
   }
 
   function handleRenameConv(conv: any) {
@@ -252,12 +258,13 @@ export function App() {
       const pid = activeProjectId || projects[0]?.id;
       const res = await api.uploadDatasetFile(file, pid);
       setAttachedVersion({ id: res.version.id, name: `${res.dataset.name} (${res.version.row_count} rows)` });
-      setActiveArtifact({
+      const profArt = {
         type: 'dataset_profile',
         dataset_id: res.dataset.id,
         version_id: res.version.id,
         title: `Dataset Profile: ${res.dataset.name}`,
-      });
+      };
+      setGenArtifact(profArt);
     } catch (err: any) {
       setError(err.message);
     }
@@ -269,12 +276,13 @@ export function App() {
       const pid = activeProjectId || projects[0]?.id;
       const res = await api.registerSample(sampleName, pid);
       setAttachedVersion({ id: res.version.id, name: `${res.dataset.name} (${res.version.row_count} rows)` });
-      setActiveArtifact({
+      const profArt = {
         type: 'dataset_profile',
         dataset_id: res.dataset.id,
         version_id: res.version.id,
         title: `Dataset Profile: ${res.dataset.name}`,
-      });
+      };
+      setGenArtifact(profArt);
     } catch (err: any) {
       setError(err.message);
     }
@@ -359,7 +367,12 @@ export function App() {
               (a: any) => a.type !== 'dataset_attachment'
             );
             if (arts.length) {
-              setActiveArtifact(arts[0]);
+              const a = arts[0];
+              if (['dataset_profile', 'workspace_datasets', 'synthetic_explorer', 'workspace_exports'].includes(a.type)) {
+                setGenArtifact(a);
+              } else {
+                setTestArtifact(a);
+              }
             }
             const convRes = await api.listConversations();
             setConversations(convRes.conversations || []);
@@ -383,14 +396,16 @@ export function App() {
         onEnterWorkbench={(opts) => {
           navigateTo('workbench');
           if (opts?.openBenchmarkRunId) {
-            setActiveArtifact({
+            const art = {
               type: 'scarcity_curve',
               run_id: opts.openBenchmarkRunId,
               title: 'Sample Experiment: credit_g',
-            });
-            setActiveTab('artifacts');
+            };
+            setTestArtifact(art);
+            setActivePillar('testing');
           }
           if (opts?.prompt) {
+            setActivePillar('assistant');
             void sendMessage(opts.prompt, true);
           }
         }}
@@ -538,34 +553,118 @@ export function App() {
             </div>
           )}
 
-          {/* Compact 2x2 Workspace Switcher */}
-          <div className="wb-nav-group" style={{ marginTop: 18 }}>
+          {/* Organized Sidebar: Data Generation | Data Testing | Workspace */}
+          <div className="wb-nav-group" style={{ marginTop: 16 }}>
+            <div className="wb-nav-label">Data Generation</div>
+            <div className="wb-tool-grid" style={{ marginBottom: 12 }}>
+              <button
+                type="button"
+                className="wb-tool-tile"
+                data-active={activePillar === 'generation' && genArtifact?.type === 'workspace_experiment_new'}
+                onClick={() => {
+                  setGenArtifact({ type: 'workspace_experiment_new', mode: 'standalone', title: 'Generate Dataset' });
+                  setActivePillar('generation');
+                }}
+              >
+                Generate Data
+              </button>
+              <button
+                type="button"
+                className="wb-tool-tile"
+                data-active={activePillar === 'generation' && (genArtifact?.type === 'workspace_datasets' || genArtifact?.type === 'dataset_profile')}
+                onClick={() => {
+                  setGenArtifact({ type: 'workspace_datasets', title: 'Datasets & PII' });
+                  setActivePillar('generation');
+                }}
+              >
+                Datasets &amp; PII
+              </button>
+              <button
+                type="button"
+                className="wb-tool-tile"
+                data-active={activePillar === 'generation' && genArtifact?.type === 'workspace_exports'}
+                onClick={() => {
+                  setGenArtifact({ type: 'workspace_exports', title: 'Exports' });
+                  setActivePillar('generation');
+                }}
+              >
+                Exports
+              </button>
+            </div>
+
+            <div className="wb-nav-label">Data Testing</div>
+            <div className="wb-tool-grid" style={{ marginBottom: 12 }}>
+              <button
+                type="button"
+                className="wb-tool-tile"
+                data-active={activePillar === 'testing' && testArtifact?.type === 'workspace_experiment_new'}
+                onClick={() => {
+                  setTestArtifact({ type: 'workspace_experiment_new', mode: 'augmentation', title: 'Augmentation Lab' });
+                  setActivePillar('testing');
+                }}
+              >
+                Augmentation Lab
+              </button>
+              <button
+                type="button"
+                className="wb-tool-tile"
+                data-active={activePillar === 'testing' && testArtifact?.type === 'workspace_experiments'}
+                onClick={() => {
+                  setTestArtifact({ type: 'workspace_experiments', title: 'Experiments' });
+                  setActivePillar('testing');
+                }}
+              >
+                Experiments
+              </button>
+              <button
+                type="button"
+                className="wb-tool-tile"
+                data-active={activePillar === 'testing' && testArtifact?.type === 'scarcity_curve'}
+                onClick={() => {
+                  const rid = testArtifact?.run_id || demoRunId;
+                  setTestArtifact(rid ? { type: 'scarcity_curve', run_id: rid, title: 'Results Lab' } : { type: 'workspace_experiments', title: 'Experiments' });
+                  setActivePillar('testing');
+                }}
+              >
+                Results Lab
+              </button>
+              <button
+                type="button"
+                className="wb-tool-tile"
+                data-active={activePillar === 'testing' && testArtifact?.type === 'workspace_reports'}
+                onClick={() => {
+                  setTestArtifact({ type: 'workspace_reports', title: 'Reports' });
+                  setActivePillar('testing');
+                }}
+              >
+                Reports
+              </button>
+            </div>
+
             <div className="wb-nav-label">Workspace</div>
             <div className="wb-tool-grid">
-              {[
-                ['Datasets', { type: 'workspace_datasets', title: 'Datasets' }],
-                ['Experiments', { type: 'workspace_experiments', title: 'Experiments' }],
-                ['Reports', { type: 'workspace_reports', title: 'Reports' }],
-                ['Settings', { type: 'workspace_settings', title: 'Settings' }],
-              ].map(([label, art]: any) => (
-                <button
-                  key={label}
-                  type="button"
-                  className="wb-tool-tile"
-                  data-active={activeArtifact?.type === art.type}
-                  onClick={() => {
-                    if (art.type === 'workspace_experiments') {
-                      setExpArtifact(art);
-                      setActiveTab('experiments');
-                    } else {
-                      setActiveArtifact(art);
-                      setActiveTab('artifacts');
-                    }
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
+              <button
+                type="button"
+                className="wb-tool-tile"
+                data-active={activePillar === 'overview' && overviewArtifact?.type === 'workspace_overview'}
+                onClick={() => {
+                  setOverviewArtifact({ type: 'workspace_overview', title: 'Overview' });
+                  setActivePillar('overview');
+                }}
+              >
+                Overview
+              </button>
+              <button
+                type="button"
+                className="wb-tool-tile"
+                data-active={activePillar === 'overview' && overviewArtifact?.type === 'workspace_settings'}
+                onClick={() => {
+                  setOverviewArtifact({ type: 'workspace_settings', title: 'Settings' });
+                  setActivePillar('overview');
+                }}
+              >
+                Settings
+              </button>
             </div>
           </div>
         </div>
@@ -629,38 +728,60 @@ export function App() {
               <button
                 type="button"
                 role="tab"
-                aria-selected={activeTab === 'chat'}
+                aria-selected={activePillar === 'overview'}
                 className="wb-tab-btn"
-                onClick={() => setActiveTab('chat')}
+                onClick={() => {
+                  setOverviewArtifact({ type: 'workspace_overview', title: 'Overview' });
+                  setActivePillar('overview');
+                }}
               >
-                Chat
+                Overview
               </button>
               <button
                 type="button"
                 role="tab"
-                aria-selected={activeTab === 'artifacts'}
+                aria-selected={activePillar === 'generation'}
                 className="wb-tab-btn"
-                onClick={() => setActiveTab('artifacts')}
+                onClick={() => setActivePillar('generation')}
               >
-                Artifacts
+                Data Generation
               </button>
               <button
                 type="button"
                 role="tab"
-                aria-selected={activeTab === 'experiments'}
+                aria-selected={activePillar === 'testing'}
                 className="wb-tab-btn"
-                onClick={() => setActiveTab('experiments')}
+                onClick={() => setActivePillar('testing')}
               >
-                Experiments
+                Data Testing
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activePillar === 'assistant'}
+                className="wb-tab-btn"
+                onClick={() => setActivePillar('assistant')}
+              >
+                Assistant
               </button>
             </div>
-            {activeTab === 'chat' && (
+            {activePillar === 'assistant' && (
               <span className="wb-topbar__title">
-                {activeConv ? activeConv.title : 'Research Workbench'}
+                {activeConv ? activeConv.title : 'Research Assistant'}
               </span>
             )}
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexShrink: 0 }}>
+            {activePillar !== 'assistant' && (
+              <button
+                type="button"
+                className={`btn ${assistantOpen ? 'btn--primary' : 'btn--outline'}`}
+                style={{ height: 30, fontSize: 12 }}
+                onClick={() => setAssistantOpen((v) => !v)}
+              >
+                Ask Assistant
+              </button>
+            )}
             {demoRunId && (
               <button
                 type="button"
@@ -672,12 +793,8 @@ export function App() {
                     run_id: demoRunId,
                     title: 'Sample Experiment: credit_g',
                   };
-                  if (activeTab === 'experiments') {
-                    setExpArtifact(art);
-                  } else {
-                    setActiveArtifact(art);
-                    setActiveTab('artifacts');
-                  }
+                  setTestArtifact(art);
+                  setActivePillar('testing');
                 }}
               >
                 credit_g Benchmark
@@ -686,39 +803,46 @@ export function App() {
           </div>
         </header>
 
-        {activeTab === 'artifacts' ? (
+        {activePillar === 'overview' ? (
           <div className="wb-exp-workspace">
             <div className="wb-exp-body">
               <ArtifactWorkspace
-                artifact={activeArtifact}
+                artifact={overviewArtifact}
                 theme={theme}
                 onSetTheme={setTheme}
                 onSelectArtifact={(a) => {
-                  setActiveArtifact(a);
-                  setActiveTab('artifacts');
+                  if (a.mode === 'standalone' || ['workspace_datasets', 'dataset_profile', 'workspace_exports'].includes(a.type)) {
+                    setGenArtifact(a);
+                    setActivePillar('generation');
+                  } else if (['workspace_experiments', 'workspace_experiment_new', 'execution_monitor', 'scarcity_curve', 'workspace_reports'].includes(a.type)) {
+                    setTestArtifact(a);
+                    setActivePillar('testing');
+                  } else {
+                    setOverviewArtifact(a);
+                  }
                 }}
                 onAskAgent={(prompt) => {
-                  setActiveTab('chat');
+                  setActivePillar('assistant');
                   void sendMessage(prompt);
                 }}
               />
             </div>
           </div>
-        ) : activeTab === 'experiments' ? (
+        ) : activePillar === 'generation' ? (
           <div className="wb-exp-workspace">
             <div className="wb-exp-subbar">
               {[
-                ['All Experiments', { type: 'workspace_experiments', title: 'Experiments' }],
-                ['+ Design Experiment', { type: 'workspace_experiment_new', title: 'New Experiment' }],
-                ['Datasets', { type: 'workspace_datasets', title: 'Datasets' }],
-                ['Reports', { type: 'workspace_reports', title: 'Reports' }],
+                ['+ Generate Dataset (Studio)', { type: 'workspace_experiment_new', mode: 'standalone', title: 'Generate Dataset' }],
+                ['Datasets & PII Shield', { type: 'workspace_datasets', title: 'Datasets & PII' }],
+                ['Synthetic Data Explorer', { type: 'synthetic_explorer', run_id: genArtifact?.run_id || testArtifact?.run_id || demoRunId, title: 'Data Explorer' }],
+                ['Exports (CSV / Parquet)', { type: 'workspace_exports', title: 'Exports' }],
               ].map(([label, art]: any) => (
                 <button
                   key={label}
                   type="button"
                   className="tab"
-                  aria-selected={expArtifact?.type === art.type}
-                  onClick={() => setExpArtifact(art)}
+                  aria-selected={genArtifact?.type === art.type}
+                  onClick={() => setGenArtifact(art)}
                 >
                   {label}
                 </button>
@@ -726,12 +850,46 @@ export function App() {
             </div>
             <div className="wb-exp-body">
               <ArtifactWorkspace
-                artifact={expArtifact}
+                artifact={genArtifact}
                 theme={theme}
                 onSetTheme={setTheme}
-                onSelectArtifact={(a) => setExpArtifact(a)}
+                onSelectArtifact={(a) => setGenArtifact(a)}
                 onAskAgent={(prompt) => {
-                  setActiveTab('chat');
+                  setActivePillar('assistant');
+                  void sendMessage(prompt);
+                }}
+              />
+            </div>
+          </div>
+        ) : activePillar === 'testing' ? (
+          <div className="wb-exp-workspace">
+            <div className="wb-exp-subbar">
+              {[
+                ['+ Augmentation Lab', { type: 'workspace_experiment_new', mode: 'augmentation', title: 'Augmentation Lab' }],
+                ['All Experiments', { type: 'workspace_experiments', title: 'Experiments' }],
+                ['Results Lab', { type: 'scarcity_curve', run_id: testArtifact?.run_id || demoRunId, title: 'Results Lab' }],
+                ['Reports (HTML / PDF)', { type: 'workspace_reports', title: 'Reports' }],
+                ['Hypotheses', { type: 'workspace_hypotheses', title: 'Hypotheses' }],
+              ].map(([label, art]: any) => (
+                <button
+                  key={label}
+                  type="button"
+                  className="tab"
+                  aria-selected={testArtifact?.type === art.type}
+                  onClick={() => setTestArtifact(art)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="wb-exp-body">
+              <ArtifactWorkspace
+                artifact={testArtifact}
+                theme={theme}
+                onSetTheme={setTheme}
+                onSelectArtifact={(a) => setTestArtifact(a)}
+                onAskAgent={(prompt) => {
+                  setActivePillar('assistant');
                   void sendMessage(prompt);
                 }}
               />
@@ -810,8 +968,8 @@ export function App() {
                     type="button"
                     className="btn btn--outline"
                     onClick={() => {
-                      setActiveArtifact({ type: 'scarcity_curve', run_id: demoRunId });
-                      setActiveTab('artifacts');
+                      setTestArtifact({ type: 'scarcity_curve', run_id: demoRunId });
+                      setActivePillar('testing');
                     }}
                   >
                     Explore Benchmark Results
@@ -863,13 +1021,13 @@ export function App() {
                             artifact={art}
                             onApproved={async (runId) => {
                               await openConversation(activeConv.id);
-                              setActiveArtifact({ type: 'execution_monitor', run_id: runId });
-                              setActiveTab('artifacts');
+                              setTestArtifact({ type: 'execution_monitor', run_id: runId });
+                              setActivePillar('testing');
                             }}
                             onRejected={() => openConversation(activeConv.id)}
                             onOpenArtifact={(a) => {
-                              setActiveArtifact(a);
-                              setActiveTab('artifacts');
+                              setTestArtifact(a);
+                              setActivePillar('testing');
                             }}
                           />
                         </div>
@@ -881,8 +1039,13 @@ export function App() {
                           type="button"
                           className="wb-artifact-chip"
                           onClick={() => {
-                            setActiveArtifact(art);
-                            setActiveTab('artifacts');
+                            if (['dataset_profile', 'workspace_datasets', 'synthetic_explorer', 'workspace_exports'].includes(art.type)) {
+                              setGenArtifact(art);
+                              setActivePillar('generation');
+                            } else {
+                              setTestArtifact(art);
+                              setActivePillar('testing');
+                            }
                           }}
                         >
                           Open {art.title || art.type} →
@@ -988,6 +1151,85 @@ export function App() {
           </>
         )}
       </main>
+
+      {/* Collapsible Right-Side Research Assistant Drawer */}
+      {assistantOpen && activePillar !== 'assistant' && (
+        <aside
+          aria-label="Research Assistant panel"
+          style={{
+            width: 340,
+            flexShrink: 0,
+            background: 'var(--surface)',
+            borderLeft: '1px solid var(--border)',
+            display: 'flex',
+            flexDirection: 'column',
+            height: '100vh',
+          }}
+        >
+          <div style={{ padding: '12px 14px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <strong style={{ fontSize: 13 }}>Research Assistant</strong>
+              <div style={{ fontSize: 11, color: 'var(--muted)' }}>
+                Context: {activePillar === 'generation' ? genArtifact?.title : activePillar === 'testing' ? testArtifact?.title : activeProjectName}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button type="button" className="btn btn--outline" style={{ height: 26, fontSize: 11, padding: '0 8px' }} onClick={() => setActivePillar('assistant')}>
+                Expand
+              </button>
+              <button type="button" className="wb-icon-btn" onClick={() => setAssistantOpen(false)} title="Close assistant">
+                ×
+              </button>
+            </div>
+          </div>
+          <div style={{ flex: 1, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {messages.length === 0 ? (
+              <div style={{ fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.5 }}>
+                Ask about the active dataset, experiment configuration, candidate rankings, or privacy diagnostics.
+              </div>
+            ) : (
+              messages.slice(-8).map((m) => (
+                <div key={m.id} className={`wb-msg wb-msg--${m.role}`} style={{ maxWidth: '100%' }}>
+                  <div className="wb-msg__role" style={{ fontSize: 10.5 }}>
+                    {m.role === 'user' ? 'You' : 'ScarcityLab Agent'}
+                  </div>
+                  <div className="wb-msg__bubble" style={{ fontSize: 12.5, padding: '8px 10px' }}>
+                    {m.role === 'assistant' ? renderMarkdown(m.content) : m.content}
+                  </div>
+                </div>
+              ))
+            )}
+            {streamingText && (
+              <div className="wb-msg wb-msg--assistant" style={{ maxWidth: '100%' }}>
+                <div className="wb-msg__bubble" style={{ fontSize: 12.5, padding: '8px 10px' }}>
+                  {renderMarkdown(streamingText)}
+                </div>
+              </div>
+            )}
+          </div>
+          <div style={{ padding: 10, borderTop: '1px solid var(--border)' }}>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input
+                className="input"
+                style={{ flex: 1, fontSize: 12.5 }}
+                placeholder="Ask assistant..."
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    sendMessage();
+                  }
+                }}
+              />
+              <button type="button" className="btn btn--primary" style={{ height: 32, padding: '0 12px', fontSize: 12 }} disabled={sending || !input.trim()} onClick={() => sendMessage()}>
+                {sending ? '...' : 'Ask'}
+              </button>
+            </div>
+          </div>
+        </aside>
+      )}
+
       <ThemeModal modal={modal} onClose={() => setModal(null)} />
     </div>
   );

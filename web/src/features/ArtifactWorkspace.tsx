@@ -2,7 +2,9 @@ import { BestDataShowcasePage } from './BestDataShowcasePage';
 import { DatasetsPage } from './DatasetsPage';
 import { ExecutionPage } from './ExecutionPage';
 import { ExperimentsListPage, ExperimentWizardPage } from './ExperimentWizardPage';
+import { ExportsPage } from './ExportsPage';
 import { HypothesisExplorer } from './HypothesisExplorer';
+import { OverviewPage } from './OverviewPage';
 import { ReportsPage, SettingsPage } from './ReportsAndSettingsPages';
 import { ResultsLabPage } from './ResultsLabPage';
 import type { ThemeMode } from '../lib/types';
@@ -70,9 +72,11 @@ export function ArtifactWorkspace({
     } else if (path === '/app/datasets') {
       onSelectArtifact({ type: 'workspace_datasets' });
     } else if (path === '/app/experiments/new') {
+      const m = params.get('mode') === 'standalone' ? 'standalone' : 'augmentation';
       onSelectArtifact({
         type: 'workspace_experiment_new',
         versionId: params.get('version') || undefined,
+        mode: m,
       });
     } else if (path === '/app/experiments') {
       onSelectArtifact({ type: 'workspace_experiments' });
@@ -98,6 +102,12 @@ export function ArtifactWorkspace({
 
   const renderContent = () => {
     switch (artifact.type) {
+      case 'workspace_overview':
+        return <OverviewPage onNavigate={handleSubNav} />;
+
+      case 'workspace_exports':
+        return <ExportsPage onNavigate={handleSubNav} />;
+
       case 'dataset_profile':
       case 'workspace_datasets':
         return <DatasetsPage datasetId={artifact.dataset_id || artifact.datasetId} onNavigate={handleSubNav} />;
@@ -109,6 +119,7 @@ export function ArtifactWorkspace({
         return (
           <ExperimentWizardPage
             initialVersionId={artifact.versionId}
+            initialMode={artifact.mode || 'augmentation'}
             onNavigate={handleSubNav}
           />
         );
@@ -188,7 +199,6 @@ export function ArtifactWorkspace({
 
   return (
     <div>
-      {renderQuickBar()}
       {renderContent()}
     </div>
   );

@@ -81,10 +81,11 @@ export const api = {
   cancelRun: (runId: string) => apiFetch<any>(`/api/runs/${runId}/cancel`, { method: 'POST' }),
   retryRun: (runId: string) => apiFetch<any>(`/api/runs/${runId}/retry-failed`, { method: 'POST' }),
   getRunResults: (runId: string) => apiFetch<any>(`/api/runs/${runId}/results`),
-  getSyntheticPreview: (runId: string, view: string, page: number, feature?: string, artifactId?: string) => {
+  getSyntheticPreview: (runId: string, view: string, page: number, feature?: string, artifactId?: string, search?: string) => {
     const q = new URLSearchParams({ view, page: String(page), page_size: '15' });
     if (feature) q.set('feature', feature);
     if (artifactId) q.set('artifact_id', artifactId);
+    if (search) q.set('search', search);
     return apiFetch<any>(`/api/runs/${runId}/synthetic/preview?${q.toString()}`);
   },
 

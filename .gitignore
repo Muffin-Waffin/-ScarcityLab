@@ -20,6 +20,8 @@ __pycache__/
 web/node_modules/
 web/dist/
 web/*.tsbuildinfo
+docs/
+
 
 # Local Data, Databases & Experiment Outputs
 data/raw/*.csv

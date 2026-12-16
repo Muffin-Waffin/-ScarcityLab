@@ -130,17 +130,48 @@ def make_experiment_routes(
         diagnostics = repo.list_diagnostic_results(run_id)
         artifacts = repo.list_artifacts(run_id)
         primary_metric = (exp["configuration"].get("primary_metric", "f1") if exp else "f1")
-        recommendation = evaluate_recommendations(run, jobs, metrics, diagnostics, primary_metric=primary_metric)
+        mode = (exp["configuration"].get("mode") or exp.get("mode") or "augmentation") if exp else "augmentation"
+        has_target = bool(exp["configuration"].get("has_target", bool(exp.get("target_column")))) if exp else True
+        recommendation = evaluate_recommendations(
+            run, jobs, metrics, diagnostics, primary_metric=primary_metric, mode=mode, has_target=has_target
+        )
+        selection = repo.get_candidate_selection(run_id)
 
-        # Build flat job-level utility rows + uncertainty aggregates
+        # Build flat job-level utility rows (validation/precomputed_test ONLY) + separate final_test_metrics
         m_by_job: dict[str, dict[str, Any]] = {}
+        final_test_by_job: dict[str, dict[str, Any]] = {}
         for m in metrics:
-            entry = m_by_job.setdefault(m["run_job_id"], {"support": m["support"]})
-            entry[m["metric_name"]] = m["metric_value"]
+            if m.get("evaluation_split") == "final_test":
+                entry = final_test_by_job.setdefault(m["run_job_id"], {"support": m["support"]})
+                entry[m["metric_name"]] = m["metric_value"]
+            else:
+                entry = m_by_job.setdefault(m["run_job_id"], {"support": m["support"]})
+                entry[m["metric_name"]] = m["metric_value"]
 
         utility_rows = []
+        final_test_metrics = []
         for j in jobs:
             if j["status"] != "COMPLETED":
+                continue
+            if j["id"] in final_test_by_job:
+                fm = final_test_by_job[j["id"]]
+                final_test_metrics.append(
+                    {
+                        "job_id": j["id"],
+                        "generator": j["generator_name"] or "real_only",
+                        "scarcity_level": j["scarcity_level"],
+                        "synthetic_ratio": j["synthetic_ratio"] or 0.0,
+                        "classifier": j["classifier_name"],
+                        "accuracy": fm.get("accuracy"),
+                        "precision": fm.get("precision"),
+                        "recall": fm.get("recall"),
+                        "f1": fm.get("f1"),
+                        "roc_auc": fm.get("roc_auc"),
+                        "pr_auc": fm.get("pr_auc"),
+                        "support": fm.get("support", {}),
+                    }
+                )
+            if j["classifier_name"] == "none":
                 continue
             jm = m_by_job.get(j["id"], {})
             utility_rows.append(
@@ -185,11 +216,15 @@ def make_experiment_routes(
             {
                 "run": run,
                 "experiment": exp,
+                "mode": mode,
+                "has_target": has_target,
                 "utility_rows": utility_rows,
+                "final_test_metrics": final_test_metrics,
                 "aggregated_curves": aggregated_curves,
                 "diagnostics": diagnostics,
                 "artifacts": artifacts,
                 "recommendation": recommendation,
+                "selection": selection,
             }
         )
 
@@ -208,6 +243,7 @@ def make_experiment_routes(
         page = max(1, int(request.query_params.get("page", "1")))
         page_size = min(100, max(5, int(request.query_params.get("page_size", "20"))))
         feature = request.query_params.get("feature")
+        search = (request.query_params.get("search") or "").strip().lower()
 
         # Load real training subset (80% dev only — NEVER expose sealed final test!)
         real_full = pd.read_csv(version["file_path"])
@@ -232,14 +268,19 @@ def make_experiment_routes(
         else:
             target_df = synth_df if not synth_df.empty else real_dev
 
+        if search and not target_df.empty:
+            mask = target_df.astype(str).apply(lambda col: col.str.lower().str.contains(search, regex=False)).any(axis=1)
+            target_df = target_df[mask]
+
         total = int(len(target_df))
         offset = (page - 1) * page_size
         slice_df = target_df.iloc[offset : offset + page_size]
         rows = slice_df.where(pd.notnull(slice_df), None).to_dict(orient="records")
 
-        # Optional feature distribution overlay (real dev vs synthetic)
+        # Optional feature distribution overlay (real dev vs synthetic) + column summary stats
         dist = None
-        num_cols, _ = get_feature_types(real_dev.drop(columns=["_provenance"]), exp["target_column"])
+        target_col_opt = exp.get("target_column") or None
+        num_cols, cat_cols = get_feature_types(real_dev.drop(columns=["_provenance"]), target_col_opt)
         feat = feature if feature in num_cols else (num_cols[0] if num_cols else None)
         if feat and not synth_df.empty and feat in synth_df.columns:
             r_vals = pd.to_numeric(real_dev[feat], errors="coerce").dropna().to_numpy(dtype=float)
@@ -256,6 +297,19 @@ def make_experiment_routes(
                     "synth_density": [round(float(x / max(1, sh.sum())), 4) for x in sh],
                 }
 
+        column_stats: list[dict[str, Any]] = []
+        for col in num_cols[:12]:
+            r_s = pd.to_numeric(real_dev[col], errors="coerce").dropna()
+            s_s = pd.to_numeric(synth_df[col], errors="coerce").dropna() if (not synth_df.empty and col in synth_df.columns) else pd.Series(dtype=float)
+            column_stats.append({
+                "column": col,
+                "type": "numeric",
+                "real_mean": round(float(r_s.mean()), 4) if len(r_s) else None,
+                "synth_mean": round(float(s_s.mean()), 4) if len(s_s) else None,
+                "real_std": round(float(r_s.std()), 4) if len(r_s) else None,
+                "synth_std": round(float(s_s.std()), 4) if len(s_s) else None,
+            })
+
         return JSONResponse(
             {
                 "view": view,
@@ -266,6 +320,7 @@ def make_experiment_routes(
                 "columns": list(target_df.columns),
                 "rows": rows,
                 "distribution": dist,
+                "column_stats": column_stats,
             }
         )
 
@@ -273,7 +328,59 @@ def make_experiment_routes(
         art = repo.get_artifact(request.path_params["artifact_id"])
         if not art or not Path(art["storage_path"]).exists():
             return api_error("ARTIFACT_NOT_FOUND", "Artifact not found.", status_code=404)
+        fmt = (request.query_params.get("format") or "").strip().lower()
+        if fmt == "parquet" and art["artifact_type"] == "synthetic_csv":
+            pq_path = Path(art["storage_path"]).with_suffix(".parquet")
+            if not pq_path.exists():
+                df_art = pd.read_csv(art["storage_path"])
+                df_art.to_parquet(pq_path, index=False)
+            pq_name = Path(art["filename"]).with_suffix(".parquet").name
+            return FileResponse(pq_path, media_type="application/octet-stream", filename=pq_name)
         return FileResponse(art["storage_path"], media_type=art["mime_type"], filename=art["filename"])
+
+    async def export_selected_dataset(request: Request) -> JSONResponse | FileResponse:
+        run_id = request.path_params["run_id"]
+        run = repo.get_run(run_id)
+        if not run:
+            return api_error("RUN_NOT_FOUND", "Run not found.", status_code=404)
+        exp = repo.get_experiment(run["experiment_id"])
+        fmt = (request.query_params.get("format") or (exp["configuration"].get("export_format", "csv") if exp else "csv")).strip().lower()
+        if fmt not in ("csv", "parquet"):
+            return api_error("INVALID_EXPORT_FORMAT", "Export format must be csv or parquet.", status_code=400)
+
+        csv_arts = [a for a in repo.list_artifacts(run_id) if a["artifact_type"] == "synthetic_csv"]
+        if not csv_arts:
+            return api_error("EXPORT_NOT_FOUND", "No synthetic dataset artifact found for this run.", status_code=404)
+
+        sel = repo.get_candidate_selection(run_id)
+        selected = (sel or {}).get("selected_candidate")
+        chosen = csv_arts[0]
+        if selected:
+            gen = str(selected.get("generator", ""))
+            matched = [a for a in csv_arts if gen and gen in str(a.get("filename", ""))]
+            if matched:
+                chosen = matched[0]
+
+        src_path = Path(chosen["storage_path"])
+        if not src_path.exists():
+            return api_error("ARTIFACT_NOT_FOUND", "Artifact file missing on disk.", status_code=404)
+
+        req_rows = exp["configuration"].get("requested_rows") if exp else None
+        if req_rows is not None:
+            df_check = pd.read_csv(src_path)
+            if len(df_check) != int(req_rows):
+                return api_error(
+                    "OUTPUT_COUNT_MISMATCH",
+                    f"Exported dataset has {len(df_check)} rows instead of requested {req_rows}.",
+                    status_code=500,
+                )
+
+        if fmt == "parquet":
+            pq_path = src_path.with_suffix(".parquet")
+            if not pq_path.exists():
+                pd.read_csv(src_path).to_parquet(pq_path, index=False)
+            return FileResponse(pq_path, media_type="application/octet-stream", filename=Path(chosen["filename"]).with_suffix(".parquet").name)
+        return FileResponse(src_path, media_type="text/csv", filename=chosen["filename"])
 
     async def create_report(request: Request) -> JSONResponse:
         run_id = request.path_params["run_id"]
@@ -304,6 +411,7 @@ def make_experiment_routes(
         Route("/api/runs/{run_id:str}/retry-failed", retry_failed, methods=["POST"]),
         Route("/api/runs/{run_id:str}/results", get_run_results, methods=["GET"]),
         Route("/api/runs/{run_id:str}/synthetic/preview", synthetic_explorer_preview, methods=["GET"]),
+        Route("/api/runs/{run_id:str}/export", export_selected_dataset, methods=["GET"]),
         Route("/api/artifacts/{artifact_id:str}/download", download_artifact, methods=["GET"]),
         Route("/api/runs/{run_id:str}/reports", create_report, methods=["POST"]),
         Route("/api/reports", list_reports, methods=["GET"]),

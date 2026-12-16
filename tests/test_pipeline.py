@@ -275,6 +275,7 @@ def test_evaluate_statistical_fidelity_keys_and_ranges(
         "mean_norm_std_diff",
         "mean_cat_tvd",
         "mean_cat_js_dist",
+        "mean_missing_rate_diff",
         "corr_matrix_mae",
         "corr_matrix_frobenius",
         "synth_minority_rate",
@@ -308,9 +309,14 @@ def test_evaluate_quality_and_privacy_keys_and_ranges(
 
     res = evaluate_quality_and_privacy(train_df, test_df, synth_df, target_col)
     expected_keys = {
+        "total_synth_records",
+        "valid_record_count",
+        "invalid_record_count",
         "invalid_record_rate",
+        "real_train_internal_dup_rate",
         "synth_internal_dup_rate",
         "exact_real_match_rate",
+        "exact_feature_match_rate",
         "dcr_train_median",
         "dcr_train_p05",
         "dcr_test_median",

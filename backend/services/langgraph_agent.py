@@ -79,6 +79,8 @@ def _build_llm() -> Any:
         return ChatOpenAI(
             model=os.environ.get("SCARCITYLAB_OPENAI_MODEL", "gpt-4o-mini"),
             temperature=0.1,
+            timeout=12,
+            max_retries=1,
         )
     from langchain_google_genai import ChatGoogleGenerativeAI
 
@@ -87,6 +89,8 @@ def _build_llm() -> Any:
         model=os.environ.get("SCARCITYLAB_GEMINI_MODEL", "gemini-2.5-flash"),
         google_api_key=api_key,
         temperature=0.1,
+        timeout=12,
+        max_retries=1,
     )
 
 
@@ -180,7 +184,9 @@ def _compile_research_graph(
             status_cb("Reasoning over research evidence...")
         sys_msg = SystemMessage(
             content=(
-                "You are ScarcityLab, an autonomous scientific Synthetic Data Research Agent. "
+                "You are ScarcityLab, an autonomous scientific Synthetic Data Research Agent supporting two modes: "
+                "(A) Augmentation Lab (improving model performance under limited training-data availability) and "
+                "(B) Standalone Studio (generating an independent synthetic dataset of requested row count, evaluated via TSTR if a target exists or fidelity/quality/privacy if targetless). "
                 "Philosophy: 'Don't just generate data. Question it.' "
                 "Never fabricate experimental metrics or invent results. Always call the provided tools. "
                 "Format responses cleanly without raw LaTeX dollar-sign math blocks. "

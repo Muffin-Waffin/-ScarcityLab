@@ -1,6 +1,7 @@
 """Starlette + Uvicorn ASGI backend serving REST APIs and the design-taste-frontend UI."""
 
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +12,8 @@ import uuid
 import numpy as np
 import pandas as pd
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.routing import Mount, Route
@@ -46,8 +49,7 @@ from backend.workers.experiment_worker import ExperimentWorker
 
 CONFIG = ExperimentConfig()
 WEB_DIST_DIR = CONFIG.project_root / "web" / "dist"
-FRONTEND_DIR = CONFIG.project_root / "frontend"
-STATIC_DIR = WEB_DIST_DIR if WEB_DIST_DIR.exists() else FRONTEND_DIR
+STATIC_DIR = WEB_DIST_DIR
 UPLOADS_DIR = CONFIG.results_dir / "uploads"
 STUDIO_OUT_DIR = CONFIG.results_dir / "studio_outputs"
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
@@ -83,14 +85,21 @@ def _df_records(df: pd.DataFrame) -> list[dict[str, Any]]:
 
 
 async def health(request: Request) -> JSONResponse:
-    """Return server health and available result counts."""
+    """Return server health, database connectivity, and available result counts."""
     util_df = _read_csv_safe(CONFIG.results_dir / "utility_results.csv")
     fid_df = _read_csv_safe(CONFIG.results_dir / "fidelity_results.csv")
     priv_df = _read_csv_safe(CONFIG.results_dir / "privacy_results.csv")
+    db_ok = True
+    try:
+        REPO.list_projects()
+    except Exception:
+        db_ok = False
 
     return JSONResponse(
         {
-            "status": "ok",
+            "status": "ok" if db_ok else "degraded",
+            "database": "ok" if db_ok else "error",
+            "frontend_ready": WEB_DIST_DIR.exists(),
             "dataset": CONFIG.dataset_name,
             "supported_datasets": list(SUPPORTED_DATASETS.keys()),
             "generators": list(CONFIG.generators),
@@ -101,7 +110,8 @@ async def health(request: Request) -> JSONResponse:
                 "fidelity": int(len(fid_df)),
                 "privacy": int(len(priv_df)),
             },
-        }
+        },
+        status_code=200 if db_ok else 503,
     )
 
 
@@ -471,6 +481,8 @@ async def studio_upload(request: Request) -> JSONResponse:
         if file_obj is None:
             return JSONResponse({"error": "No 'file' field provided."}, status_code=400)
         raw_bytes = await file_obj.read()
+        if len(raw_bytes) > 20 * 1024 * 1024:
+            return JSONResponse({"error": "File exceeds 20 MB limit."}, status_code=400)
         out_path.write_bytes(raw_bytes)
         filename = getattr(file_obj, "filename", "uploaded.csv") or "uploaded.csv"
     else:
@@ -837,7 +849,32 @@ routes = [
     *make_conversation_routes(REPO, ORCHESTRATOR_SVC, TOOLS_SVC, EXP_SVC),
 ]
 
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Attach standard security headers to all HTTP responses."""
+
+    async def dispatch(self, request: Request, call_next: Any) -> Any:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        return response
+
+
 if STATIC_DIR.exists():
     routes.append(Mount("/", app=StaticFiles(directory=str(STATIC_DIR), html=True), name="frontend"))
 
-app = Starlette(debug=False, routes=routes)
+app = Starlette(
+    debug=False,
+    routes=routes,
+    middleware=[Middleware(SecurityHeadersMiddleware)],
+)
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "backend.server:app",
+        host=os.environ.get("SCARCITYLAB_HOST", "127.0.0.1"),
+        port=int(os.environ.get("SCARCITYLAB_PORT", "8000")),
+        workers=1,
+    )

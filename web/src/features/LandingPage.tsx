@@ -88,9 +88,9 @@ export function LandingPage({ theme, onToggleTheme, onEnterWorkbench }: LandingP
                 <span className="lp-h1__serif">Question it.</span>
               </h1>
               <p className="lp-lead">
-                An AI-guided experimentation laboratory that tests whether Gaussian Copula, CTGAN,
-                TVAE, or SMOTE actually improve downstream machine learning under controlled data
-                scarcity—without leaking your test set or fabricating evidence.
+                An agentic synthetic tabular data workbench with two modes: <strong>Augmentation Lab</strong>{' '}
+                (improve model performance under limited training data) and <strong>Standalone Studio</strong>{' '}
+                (generate complete independent synthetic datasets of exact requested size)—without leaking your test set or fabricating evidence.
               </p>
 
               <div className="lp-hero__cta">

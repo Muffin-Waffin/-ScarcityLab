@@ -11,6 +11,7 @@ const GEN_INFO: Record<string, string> = {
 
 export function ExperimentsListPage({ onNavigate }: { onNavigate: (hash: string) => void }) {
   const [exps, setExps] = useState<Experiment[]>([]);
+  const [showTestRuns, setShowTestRuns] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -20,6 +21,10 @@ export function ExperimentsListPage({ onNavigate }: { onNavigate: (hash: string)
       .catch((e) => setError(e.message));
   }, []);
 
+  const visibleExps = showTestRuns
+    ? exps
+    : exps.filter((e) => !e.name.startsWith('E2E Acceptance Run'));
+
   return (
     <div>
       <div className="page-header">
@@ -27,24 +32,46 @@ export function ExperimentsListPage({ onNavigate }: { onNavigate: (hash: string)
           <p className="breadcrumb">Experiments / Library</p>
           <h1 className="page-title">Configured experiments</h1>
         </div>
-        <button type="button" className="btn btn--primary" onClick={() => onNavigate('#/app/experiments/new')}>
-          New experiment
-        </button>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {exps.some((e) => e.name.startsWith('E2E Acceptance Run')) && (
+            <button
+              type="button"
+              className="btn btn--outline"
+              style={{ height: 32, fontSize: 12 }}
+              onClick={() => setShowTestRuns((v) => !v)}
+            >
+              {showTestRuns ? 'Hide test runs' : 'Show test runs'}
+            </button>
+          )}
+          <button type="button" className="btn btn--outline" onClick={() => onNavigate('#/app/experiments/new?mode=standalone')}>
+            + Standalone Studio
+          </button>
+          <button type="button" className="btn btn--primary" onClick={() => onNavigate('#/app/experiments/new?mode=augmentation')}>
+            + Augmentation Lab
+          </button>
+        </div>
       </div>
       {error && <div className="card" style={{ color: 'var(--danger)', marginBottom: 16 }}>{error}</div>}
       <div className="card">
         <div className="table-wrap">
           <table>
             <thead>
-              <tr><th>Name</th><th>Dataset</th><th>Target (+ve)</th><th>Scarcity</th><th>Generators</th><th>Status</th><th>Action</th></tr>
+              <tr><th>Name</th><th>Mode</th><th>Dataset</th><th>Target (+ve)</th><th>Scope</th><th>Generators</th><th>Status</th><th>Action</th></tr>
             </thead>
             <tbody>
-              {exps.map((e) => (
+              {visibleExps.map((e) => {
+                const mode = e.configuration?.mode || e.mode || 'augmentation';
+                const scopeText =
+                  mode === 'standalone'
+                    ? `${e.configuration?.requested_rows || 'Auto'} rows`
+                    : e.configuration.scarcity_levels.map((s) => `${Math.round(s * 100)}%`).join(', ');
+                return (
                 <tr key={e.id}>
                   <td><strong>{e.name}</strong></td>
+                  <td><span className="pill pill--info">{mode === 'standalone' ? 'Standalone' : 'Augmentation'}</span></td>
                   <td>{e.dataset_name} v{e.dataset_version_number}</td>
-                  <td className="tabular">{e.target_column} ({e.positive_class})</td>
-                  <td className="tabular">{e.configuration.scarcity_levels.map((s) => `${Math.round(s * 100)}%`).join(', ')}</td>
+                  <td className="tabular">{e.target_column ? `${e.target_column} (${e.positive_class})` : 'Targetless'}</td>
+                  <td className="tabular">{scopeText}</td>
                   <td>{e.configuration.generators.join(', ')}</td>
                   <td><span className="pill">{e.latest_run_status || e.status}</span></td>
                   <td>
@@ -66,7 +93,8 @@ export function ExperimentsListPage({ onNavigate }: { onNavigate: (hash: string)
                     )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -77,30 +105,43 @@ export function ExperimentsListPage({ onNavigate }: { onNavigate: (hash: string)
 
 export function ExperimentWizardPage({
   initialVersionId,
+  initialMode = 'augmentation',
   onNavigate,
 }: {
   initialVersionId?: string;
+  initialMode?: 'augmentation' | 'standalone';
   onNavigate: (hash: string) => void;
 }) {
   const [step, setStep] = useState<number>(1);
+  const [mode, setMode] = useState<'augmentation' | 'standalone'>(initialMode);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [selectedDsId, setSelectedDsId] = useState<string>('');
   const [version, setVersion] = useState<DatasetVersion | null>(null);
 
-  const [name, setName] = useState('Scarcity Study');
+  const [name, setName] = useState(initialMode === 'standalone' ? 'Standalone Synthetic Dataset' : 'Augmentation Scarcity Study');
   const [desc, setDesc] = useState('');
   const [targetCol, setTargetCol] = useState('target');
   const [positiveClass, setPositiveClass] = useState('1');
+  const [requestedRows, setRequestedRows] = useState<number>(1000);
+  const [exportFormat, setExportFormat] = useState<'csv' | 'parquet'>('csv');
   const [excludedCols, setExcludedCols] = useState<string[]>([]);
   const [scarcityLevels, setScarcityLevels] = useState<number[]>([0.1, 0.25, 0.5, 0.75]);
-  const [generators, setGenerators] = useState<string[]>(['gaussian_copula', 'smote']);
+  const [generators, setGenerators] = useState<string[]>(['gaussian_copula', 'ctgan', 'tvae']);
   const [ratios, setRatios] = useState<number[]>([1.0]);
   const [balancingMode, setBalancingMode] = useState<'preserve' | 'minority_50_50'>('preserve');
-  const [classifiers, setClassifiers] = useState<string[]>(['logistic_regression', 'random_forest']);
-  const [repetitions, setRepetitions] = useState<number>(2);
+  const [classifiers, setClassifiers] = useState<string[]>(['logistic_regression', 'random_forest', 'xgboost']);
+  const [repetitions, setRepetitions] = useState<number>(initialMode === 'standalone' ? 1 : 2);
   const [epochs, setEpochs] = useState<number>(30);
   const [primaryMetric, setPrimaryMetric] = useState<string>('f1');
   const [masterSeed, setMasterSeed] = useState<number>(42);
+
+  useEffect(() => {
+    setMode(initialMode);
+    if (initialMode === 'standalone') {
+      setName('Standalone Synthetic Dataset');
+      setRepetitions(1);
+    }
+  }, [initialMode]);
 
   const [validation, setValidation] = useState<any>(null);
   const [error, setError] = useState('');
@@ -111,10 +152,13 @@ export function ExperimentWizardPage({
       const list: Dataset[] = r.datasets || [];
       setDatasets(list);
       if (list.length) {
-        const matched = initialVersionId
-          ? list.find((d: any) => d.latest_version_id === initialVersionId)
-          : undefined;
-        setSelectedDsId((matched || list[0]).id);
+        const savedVerId = localStorage.getItem('scarcitylab-last-version-id');
+        const matched =
+          (initialVersionId ? list.find((d: any) => d.latest_version_id === initialVersionId) : undefined) ||
+          (savedVerId ? list.find((d: any) => d.latest_version_id === savedVerId) : undefined) ||
+          list.find((d: any) => d.source_type === 'upload') ||
+          list[0];
+        setSelectedDsId(matched.id);
       }
     });
   }, [initialVersionId]);
@@ -137,7 +181,9 @@ export function ExperimentWizardPage({
         const td = v.profile.overview.target_distribution;
         if (td && td.column === defT) {
           const keys = Object.keys(td.counts);
-          setPositiveClass(keys.includes('1') ? '1' : keys[keys.length - 1] || '1');
+          setPositiveClass(keys.includes('1') ? '1' : keys[keys.length - 1] || '');
+        } else {
+          setPositiveClass('');
         }
       }
     });
@@ -145,17 +191,20 @@ export function ExperimentWizardPage({
 
   function buildPayload() {
     return {
+      mode,
       dataset_version_id: version?.id,
       name,
       description: desc,
-      target_column: targetCol,
-      positive_class: positiveClass,
+      target_column: targetCol || null,
+      positive_class: targetCol ? positiveClass : '',
+      requested_rows: mode === 'standalone' ? requestedRows : null,
+      export_format: exportFormat,
       excluded_columns: excludedCols,
       scarcity_levels: scarcityLevels,
-      generators,
+      generators: mode === 'standalone' && !targetCol ? generators.filter((g) => g !== 'smote') : generators,
       synthetic_ratios: ratios,
       balancing_mode: balancingMode,
-      classifiers,
+      classifiers: targetCol ? classifiers : [],
       repetitions,
       epochs,
       primary_metric: primaryMetric,
@@ -228,73 +277,165 @@ export function ExperimentWizardPage({
 
       <div className="card">
         {step === 1 && (
-          <div className="grid-2">
-            <div>
-              <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>Experiment name</label>
-              <input className="input" style={{ width: '100%', marginBottom: 12 }} value={name} onChange={(e) => setName(e.target.value)} />
-
-              <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>Dataset</label>
-              <select className="input" style={{ width: '100%', marginBottom: 12 }} value={selectedDsId} onChange={(e) => setSelectedDsId(e.target.value)}>
-                {datasets.map((d) => <option key={d.id} value={d.id}>{d.name} (v{d.latest_version_number})</option>)}
-              </select>
-
-              <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>Target column (binary)</label>
-              <select className="input" style={{ width: '100%', marginBottom: 12 }} value={targetCol} onChange={(e) => setTargetCol(e.target.value)}>
-                {((version?.profile.overview.binary_candidates?.length
-                  ? version.profile.overview.binary_candidates
-                  : (version?.confirmed_schema || []).map((c) => c.name)) || []).map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
-
-              <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>Explicit positive class label</label>
-              <input className="input" style={{ width: '100%' }} value={positiveClass} onChange={(e) => setPositiveClass(e.target.value)} />
+          <div>
+            <div className="grid-2" style={{ marginBottom: 16 }}>
+              <button
+                type="button"
+                className="card"
+                style={{
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  borderColor: mode === 'augmentation' ? 'var(--accent)' : 'var(--border)',
+                }}
+                onClick={() => setMode('augmentation')}
+              >
+                <div className="breadcrumb" style={{ color: 'var(--accent)' }}>MODE A</div>
+                <strong>Augmentation Lab</strong>
+                <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--muted)' }}>
+                  Improve model performance using synthetic data under limited training-data availability.
+                </p>
+              </button>
+              <button
+                type="button"
+                className="card"
+                style={{
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  borderColor: mode === 'standalone' ? 'var(--accent)' : 'var(--border)',
+                }}
+                onClick={() => {
+                  setMode('standalone');
+                  setRepetitions(1);
+                }}
+              >
+                <div className="breadcrumb" style={{ color: 'var(--accent)' }}>MODE B</div>
+                <strong>Standalone Studio</strong>
+                <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--muted)' }}>
+                  Generate a complete synthetic dataset of exact requested size for independent use (TSTR or targetless).
+                </p>
+              </button>
             </div>
-            <div>
-              <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>Hypothesis / notes (optional)</label>
-              <input className="input" style={{ width: '100%', marginBottom: 12 }} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="e.g. Test whether Copula helps at 10% scarcity" />
-              <label style={{ display: 'block', fontSize: 12, marginBottom: 6 }}>Exclude columns from modelling</label>
-              <div style={{ maxHeight: 170, overflowY: 'auto', border: '1px solid var(--border)', padding: 8 }}>
-                {(version?.confirmed_schema || [])
-                  .filter((c) => c.name !== targetCol)
-                  .map((c) => (
-                    <label key={c.name} style={{ display: 'flex', gap: 8, fontSize: 12.5, padding: '3px 0' }}>
-                      <input
-                        type="checkbox"
-                        checked={excludedCols.includes(c.name)}
-                        onChange={() =>
-                          setExcludedCols((prev) =>
-                            prev.includes(c.name) ? prev.filter((x) => x !== c.name) : [...prev, c.name]
-                          )
-                        }
-                      />
-                      {c.name}
-                    </label>
+
+            <div className="grid-2">
+              <div>
+                <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>Experiment name</label>
+                <input className="input" style={{ width: '100%', marginBottom: 12 }} value={name} onChange={(e) => setName(e.target.value)} />
+
+                <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>Dataset</label>
+                <select className="input" style={{ width: '100%', marginBottom: 12 }} value={selectedDsId} onChange={(e) => setSelectedDsId(e.target.value)}>
+                  {datasets.map((d) => <option key={d.id} value={d.id}>{d.name} (v{d.latest_version_number})</option>)}
+                </select>
+
+                <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
+                  Target column {mode === 'standalone' ? '(optional — leave empty for targetless)' : '(classification)'}
+                </label>
+                <select
+                  className="input"
+                  style={{ width: '100%', marginBottom: 12 }}
+                  value={targetCol}
+                  onChange={(e) => {
+                    const nextT = e.target.value;
+                    setTargetCol(nextT);
+                    const catDist = version?.profile?.distributions?.categorical?.find((c) => c.column === nextT);
+                    if (catDist && catDist.categories.length > 0) {
+                      setPositiveClass(catDist.categories[catDist.categories.length - 1]);
+                    } else {
+                      setPositiveClass('');
+                    }
+                  }}
+                >
+                  {mode === 'standalone' && <option value="">None (Targetless quality/fidelity/privacy only)</option>}
+                  {(version?.confirmed_schema || []).map((c) => (
+                    <option key={c.name} value={c.name}>{c.name} ({c.unique_count} classes)</option>
                   ))}
+                </select>
+
+                {targetCol && (
+                  <>
+                    <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
+                      Positive class label (optional — auto-detected if blank)
+                    </label>
+                    <input
+                      className="input"
+                      style={{ width: '100%', marginBottom: 12 }}
+                      value={positiveClass}
+                      placeholder="Auto-detect"
+                      onChange={(e) => setPositiveClass(e.target.value)}
+                    />
+                  </>
+                )}
+
+                {mode === 'standalone' && (
+                  <div className="grid-2">
+                    <div>
+                      <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>Requested synthetic rows</label>
+                      <input className="input" type="number" min={10} max={500000} value={requestedRows} onChange={(e) => setRequestedRows(Number(e.target.value))} style={{ width: '100%' }} />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>Export format</label>
+                      <select className="input" value={exportFormat} onChange={(e) => setExportFormat(e.target.value as any)} style={{ width: '100%' }}>
+                        <option value="csv">CSV</option>
+                        <option value="parquet">Parquet</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>Hypothesis / notes (optional)</label>
+                <input className="input" style={{ width: '100%', marginBottom: 12 }} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="e.g. Generate 5,000 synthetic rows or test 10% availability" />
+                <label style={{ display: 'block', fontSize: 12, marginBottom: 6 }}>Exclude columns from modelling</label>
+                <div style={{ maxHeight: 170, overflowY: 'auto', border: '1px solid var(--border)', padding: 8 }}>
+                  {(version?.confirmed_schema || [])
+                    .filter((c) => c.name !== targetCol)
+                    .map((c) => (
+                      <label key={c.name} style={{ display: 'flex', gap: 8, fontSize: 12.5, padding: '3px 0' }}>
+                        <input
+                          type="checkbox"
+                          checked={excludedCols.includes(c.name)}
+                          onChange={() =>
+                            setExcludedCols((prev) =>
+                              prev.includes(c.name) ? prev.filter((x) => x !== c.name) : [...prev, c.name]
+                            )
+                          }
+                        />
+                        {c.name}
+                      </label>
+                    ))}
+                </div>
               </div>
             </div>
           </div>
         )}
 
         {step === 2 && (
-          <div>
-            <h3 style={{ margin: '0 0 8px', fontSize: 15 }}>Scarcity levels (% of development training fold)</h3>
-            <p style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 14 }}>
-              Scarcity is the fraction of the <strong>development training partition</strong> available to the model/generator. The 20% sealed final test set is never touched.
-            </p>
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-              {[0.1, 0.25, 0.5, 0.75].map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  className={`btn ${scarcityLevels.includes(s) ? 'btn--primary' : 'btn--outline'}`}
-                  onClick={() => toggleItem(scarcityLevels, s, setScarcityLevels)}
-                >
-                  {Math.round(s * 100)}%
-                </button>
-              ))}
+          mode === 'standalone' ? (
+            <div>
+              <h3 style={{ margin: '0 0 8px', fontSize: 15 }}>Standalone Studio Data Partitioning</h3>
+              <p style={{ fontSize: 13, color: 'var(--muted)' }}>
+                Generators will be fitted on the full 80% development training fold (never touching the 20% sealed test set) and will generate exactly <strong>{requestedRows.toLocaleString()}</strong> synthetic records per candidate.
+              </p>
             </div>
-          </div>
+          ) : (
+            <div>
+              <h3 style={{ margin: '0 0 8px', fontSize: 15 }}>Training-data availability (% of development training fold)</h3>
+              <p style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 14 }}>
+                Each percentage represents how much real training data is available to the model/generator (10% = severe scarcity, 75% = high availability). The 20% sealed final test set is never touched.
+              </p>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                {[0.1, 0.25, 0.5, 0.75].map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    className={`btn ${scarcityLevels.includes(s) ? 'btn--primary' : 'btn--outline'}`}
+                    onClick={() => toggleItem(scarcityLevels, s, setScarcityLevels)}
+                  >
+                    {Math.round(s * 100)}% availability
+                  </button>
+                ))}
+              </div>
+            </div>
+          )
         )}
 
         {step === 3 && (

@@ -213,6 +213,19 @@ CREATE TABLE IF NOT EXISTS langgraph_writes (
     task_path TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
 );
+
+CREATE TABLE IF NOT EXISTS candidate_selections (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES experiment_runs(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL DEFAULT 'augmentation',
+    selection_policy TEXT NOT NULL,
+    evaluation_version TEXT NOT NULL DEFAULT 'v1',
+    selected_candidate_json TEXT NOT NULL,
+    per_classifier_json TEXT NOT NULL DEFAULT '{}',
+    rankings_json TEXT NOT NULL DEFAULT '[]',
+    explanation TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -241,9 +254,13 @@ def get_connection(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
 
 
 def init_db(db_path: Path | None = None) -> None:
-    """Create tables if missing and reconcile interrupted runs on startup."""
+    """Create tables if missing, apply idempotent migrations, and reconcile interrupted runs."""
     with get_connection(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        # Non-destructive migration: ensure experiments.mode column exists
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(experiments)").fetchall()}
+        if "mode" not in cols:
+            conn.execute("ALTER TABLE experiments ADD COLUMN mode TEXT NOT NULL DEFAULT 'augmentation'")
         # Reconcile any runs/jobs left RUNNING or QUEUED after an unexpected restart
         conn.execute(
             """

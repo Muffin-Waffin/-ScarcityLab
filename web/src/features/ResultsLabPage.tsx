@@ -24,13 +24,13 @@ export function ResultsLabPage({
 }: {
   runId: string;
   theme: ThemeMode;
-  initialTab?: 'utility' | 'fidelity' | 'quality' | 'privacy' | 'explainability' | 'explorer';
+  initialTab?: 'utility' | 'fidelity' | 'quality' | 'privacy' | 'explainability' | 'explorer' | 'reproducibility';
   onNavigate: (hash: string) => void;
   onAskAgent?: (prompt: string) => void;
 }) {
   const [res, setRes] = useState<any>(null);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState<'utility' | 'fidelity' | 'quality' | 'privacy' | 'explainability' | 'explorer'>(initialTab);
+  const [tab, setTab] = useState<'utility' | 'fidelity' | 'quality' | 'privacy' | 'explainability' | 'explorer' | 'reproducibility'>(initialTab);
   const [classifier, setClassifier] = useState('random_forest');
   const [ratio, setRatio] = useState('1');
   const [metric, setMetric] = useState<'f1' | 'pr_auc' | 'roc_auc'>('f1');
@@ -39,8 +39,14 @@ export function ResultsLabPage({
   const [expView, setExpView] = useState<'synthetic' | 'real' | 'combined'>('synthetic');
   const [expPage, setExpPage] = useState(1);
   const [expFeat, setExpFeat] = useState<string | undefined>(undefined);
+  const [expSearch, setExpSearch] = useState('');
   const [expData, setExpData] = useState<any>(null);
   const [reportBusy, setReportBusy] = useState(false);
+
+  // Leaderboard filters
+  const [lbGen, setLbGen] = useState<string>('all');
+  const [lbClf, setLbClf] = useState<string>('all');
+  const [lbStatus, setLbStatus] = useState<string>('all');
 
   useEffect(() => {
     setTab(initialTab);
@@ -65,8 +71,8 @@ export function ResultsLabPage({
 
   useEffect(() => {
     if (tab !== 'explorer') return;
-    api.getSyntheticPreview(runId, expView, expPage, expFeat).then(setExpData).catch(() => {});
-  }, [runId, tab, expView, expPage, expFeat]);
+    api.getSyntheticPreview(runId, expView, expPage, expFeat, undefined, expSearch).then(setExpData).catch(() => {});
+  }, [runId, tab, expView, expPage, expFeat, expSearch]);
 
   async function handleGenerateReport() {
     setReportBusy(true);
@@ -127,9 +133,12 @@ export function ResultsLabPage({
           <button type="button" className="btn btn--outline" onClick={() => onNavigate(`#/app/best-data/${run.id}`)}>
             Best Generated Data →
           </button>
-          <button type="button" className="btn btn--outline" onClick={() => onNavigate('#/app/experiments/new')}>
-            Start live experiment
-          </button>
+          <a className="btn btn--outline" href={`/api/runs/${run.id}/export?format=csv`}>
+            ↓ Export CSV
+          </a>
+          <a className="btn btn--outline" href={`/api/runs/${run.id}/export?format=parquet`}>
+            ↓ Export Parquet
+          </a>
           <button type="button" className="btn btn--primary" disabled={reportBusy} onClick={handleGenerateReport}>
             {reportBusy ? 'Building report...' : 'Export HTML Report ↗'}
           </button>
@@ -297,7 +306,8 @@ export function ResultsLabPage({
           ['quality', `Data Quality (${qualDiags.length})`],
           ['privacy', `Privacy Diagnostics (${privDiags.length})`],
           ['explainability', `SHAP (${shapDiags.length})`],
-          ['explorer', 'Synthetic Data Explorer'],
+          ['explorer', 'Data Explorer'],
+          ['reproducibility', 'Reproducibility'],
         ].map(([k, label]) => (
           <button key={k} type="button" className="tab" role="tab" aria-selected={tab === k} onClick={() => setTab(k as any)}>
             {label}
@@ -306,30 +316,99 @@ export function ResultsLabPage({
       </div>
 
       {tab === 'utility' && (
-        <div className="card">
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr><th>Scarcity</th><th>Classifier</th><th>Generator</th><th>Ratio</th><th>Real Mean</th><th>Augmented Mean</th><th>Delta</th><th>95% CI</th><th>Runs</th></tr>
-              </thead>
-              <tbody>
-                {rec.all_strategies.map((s: any, idx: number) => (
-                  <tr key={idx}>
-                    <td className="tabular">{Math.round(s.scarcity_level * 100)}%</td>
-                    <td>{s.classifier}</td>
-                    <td>{s.generator}</td>
-                    <td className="tabular">{s.synthetic_ratio}x</td>
-                    <td className="tabular">{fmt(s.baseline_mean)}</td>
-                    <td className="tabular">{fmt(s.augmented_mean)}</td>
-                    <td className="tabular" style={{ color: s.delta_mean >= 0 ? 'var(--accent)' : 'var(--danger)' }}>
-                      {s.delta_mean >= 0 ? '+' : ''}{fmt(s.delta_mean)}
-                    </td>
-                    <td className="tabular">{s.ci_low !== null ? `[${fmt(s.ci_low)}, ${fmt(s.ci_high)}]` : 'n=1'}</td>
-                    <td className="tabular">{s.n_runs}</td>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {Array.isArray(res.final_test_metrics) && res.final_test_metrics.length > 0 && (
+            <div className="card" style={{ borderColor: 'var(--accent)' }}>
+              <div className="breadcrumb" style={{ color: 'var(--accent)' }}>FROZEN PROTOCOL · FINAL HELD-OUT TEST EVALUATION (20% SEALED SPLIT)</div>
+              <p style={{ fontSize: 12.5, color: 'var(--muted)', margin: '0 0 10px' }}>
+                Evaluated once on the untouched 20% test partition after candidate selection was frozen on validation.
+              </p>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>Candidate</th><th>Classifier</th><th>Accuracy</th><th>F1</th><th>ROC-AUC</th><th>PR-AUC</th></tr>
+                  </thead>
+                  <tbody>
+                    {res.final_test_metrics.map((fm: any, i: number) => (
+                      <tr key={i}>
+                        <td><strong>{fm.generator}</strong></td>
+                        <td>{fm.classifier}</td>
+                        <td className="tabular">{fmt(fm.accuracy)}</td>
+                        <td className="tabular">{fmt(fm.f1)}</td>
+                        <td className="tabular">{fmt(fm.roc_auc)}</td>
+                        <td className="tabular">{fmt(fm.pr_auc)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <div className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+              <div>
+                <h2 style={{ fontSize: 15, margin: 0 }}>Candidate Leaderboard (Validation Split)</h2>
+                <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  Policy: <code>{res.selection?.selection_policy || (rec as any).selection_policy || 'deterministic'}</code>
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <select className="input" value={lbGen} onChange={(e) => setLbGen(e.target.value)} aria-label="Filter generator">
+                  <option value="all">All Generators</option>
+                  {Array.from(new Set(rec.all_strategies.map((s: any) => String(s.generator)))).map((g) => (
+                    <option key={g} value={g}>{g}</option>
+                  ))}
+                </select>
+                <select className="input" value={lbClf} onChange={(e) => setLbClf(e.target.value)} aria-label="Filter classifier">
+                  <option value="all">All Classifiers</option>
+                  {Array.from(new Set(rec.all_strategies.map((s: any) => String(s.classifier || 'none')))).map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+                <select className="input" value={lbStatus} onChange={(e) => setLbStatus(e.target.value)} aria-label="Filter status">
+                  <option value="all">All Statuses</option>
+                  <option value="PASS">PASS</option>
+                  <option value="CAUTION">CAUTION</option>
+                  <option value="REVIEW REQUIRED">REVIEW REQUIRED</option>
+                  <option value="FAIL">FAIL</option>
+                </select>
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Rank</th><th>Availability</th><th>Generator</th><th>Ratio</th><th>Classifier</th>
+                    <th>Real-Only</th><th>{res.mode === 'standalone' ? 'TSTR' : 'Augmented'}</th><th>Delta</th><th>Quality Status</th><th>Runs</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {rec.all_strategies
+                    .filter((s: any) => (lbGen === 'all' || s.generator === lbGen) && (lbClf === 'all' || String(s.classifier || 'none') === lbClf) && (lbStatus === 'all' || s.quality_status === lbStatus))
+                    .map((s: any, idx: number) => (
+                    <tr key={idx}>
+                      <td className="tabular">#{s.rank || idx + 1}</td>
+                      <td className="tabular">{Math.round(s.scarcity_level * 100)}%</td>
+                      <td><strong>{s.generator}</strong></td>
+                      <td className="tabular">{s.synthetic_ratio}x</td>
+                      <td>{s.classifier || 'Targetless'}</td>
+                      <td className="tabular">{fmt(s.baseline_mean)}</td>
+                      <td className="tabular">{fmt(s.augmented_mean)}</td>
+                      <td className="tabular" style={{ color: (s.delta_mean ?? 0) >= 0 ? 'var(--accent)' : 'var(--danger)' }}>
+                        {s.delta_mean !== null && s.delta_mean !== undefined ? `${s.delta_mean >= 0 ? '+' : ''}${fmt(s.delta_mean)}` : 'N/A'}
+                      </td>
+                      <td>
+                        <span className={`pill ${s.quality_status === 'PASS' ? 'pill--solid-ok' : s.quality_status === 'FAIL' ? 'pill--solid-danger' : 'pill--solid-warn'}`}>
+                          {s.quality_status || 'PASS'}
+                        </span>
+                      </td>
+                      <td className="tabular">{s.n_runs}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -511,7 +590,14 @@ export function ResultsLabPage({
       {tab === 'explorer' && (
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                className="input"
+                placeholder="Search rows..."
+                value={expSearch}
+                onChange={(e) => { setExpSearch(e.target.value); setExpPage(1); }}
+                style={{ height: 32, width: 170 }}
+              />
               {(['synthetic', 'real', 'combined'] as const).map((v) => (
                 <button key={v} type="button" className={`btn ${expView === v ? 'btn--primary' : 'btn--outline'}`} onClick={() => { setExpView(v); setExpPage(1); }}>
                   {v.toUpperCase()}
@@ -583,6 +669,60 @@ export function ResultsLabPage({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {tab === 'reproducibility' && (
+        <div className="card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+            <div>
+              <h2 style={{ fontSize: 16, margin: 0 }}>Reproducibility &amp; Protocol Metadata</h2>
+              <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                Persisted configuration, seeds, split protocol, and software versions.
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn--outline"
+              onClick={() => {
+                const blob = new Blob(
+                  [JSON.stringify({ run, experiment, selection: res.selection }, null, 2)],
+                  { type: 'application/json' }
+                );
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `reproducibility_${run.id}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+            >
+              ↓ Download Config JSON
+            </button>
+          </div>
+          <div className="grid-2" style={{ marginBottom: 14 }}>
+            <div className="card">
+              <div className="breadcrumb">Experiment &amp; Dataset</div>
+              <p style={{ fontSize: 13, margin: '6px 0' }}>
+                Mode: <strong>{res.mode === 'standalone' ? 'Standalone Studio' : 'Augmentation Lab'}</strong><br />
+                Dataset: <strong>{experiment?.dataset_name}</strong> (v{experiment?.dataset_version_number})<br />
+                Master Seed: <code className="tabular">{run.master_seed}</code> · Config Hash: <code>{experiment?.configuration_hash}</code><br />
+                Selection Policy: <code>{res.selection?.selection_policy || 'deterministic'}</code> ({res.selection?.evaluation_version || 'v1'})
+              </p>
+            </div>
+            <div className="card">
+              <div className="breadcrumb">Software Versions</div>
+              <pre style={{ fontSize: 12, margin: '6px 0 0', overflowX: 'auto' }}>
+                {JSON.stringify(run.software_versions, null, 2)}
+              </pre>
+            </div>
+          </div>
+          <div className="card">
+            <div className="breadcrumb">Full Experiment Configuration</div>
+            <pre style={{ fontSize: 12, margin: '6px 0 0', overflowX: 'auto' }}>
+              {JSON.stringify(experiment?.configuration, null, 2)}
+            </pre>
+          </div>
         </div>
       )}
     </div>

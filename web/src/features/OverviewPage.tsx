@@ -40,7 +40,9 @@ export function OverviewPage({ onNavigate }: { onNavigate: (hash: string) => voi
 
   const counts = data?.counts || { projects: 0, datasets: 0, completed_runs: 0, running_runs: 0 };
   const projects: Project[] = data?.projects || [];
-  const experiments: Experiment[] = data?.recent_experiments || [];
+  const experiments: Experiment[] = (data?.recent_experiments || []).filter(
+    (e: Experiment) => !e.name.startsWith('E2E Acceptance Run')
+  );
   const datasets: Dataset[] = data?.recent_datasets || [];
 
   return (
@@ -62,13 +64,31 @@ export function OverviewPage({ onNavigate }: { onNavigate: (hash: string) => voi
 
       {error && <div className="card" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', marginBottom: 16 }}>{error}</div>}
 
-      <div className="card" style={{ marginBottom: 24, background: 'var(--surface-elevated)' }}>
-        <div className="breadcrumb" style={{ color: 'var(--accent)' }}>Quick start workflow</div>
-        <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', fontSize: 13.5, alignItems: 'center', justifyContent: 'space-between' }}>
-          <span><strong>1.</strong> Pick or upload a binary CSV in <strong>Datasets</strong></span>
-          <span><strong>2.</strong> Configure scarcity &amp; generators in <strong>New experiment</strong></span>
-          <span><strong>3.</strong> Inspect uncertainty, privacy &amp; export in <strong>Results Lab</strong></span>
-        </div>
+      <div className="grid-2" style={{ marginBottom: 24 }}>
+        <button
+          type="button"
+          className="card"
+          style={{ textAlign: 'left', cursor: 'pointer', borderColor: 'var(--border-strong)' }}
+          onClick={() => onNavigate('#/app/experiments/new?mode=augmentation')}
+        >
+          <div className="breadcrumb" style={{ color: 'var(--accent)' }}>MODE A · AUGMENTATION LAB</div>
+          <h2 style={{ fontSize: 16, margin: '4px 0 6px' }}>Improve model performance with limited real data</h2>
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
+            Simulate training-data availability (10%–75%), compare CTGAN, TVAE, Gaussian Copula, and SMOTE, and validate on a sealed test set.
+          </p>
+        </button>
+        <button
+          type="button"
+          className="card"
+          style={{ textAlign: 'left', cursor: 'pointer', borderColor: 'var(--border-strong)' }}
+          onClick={() => onNavigate('#/app/experiments/new?mode=standalone')}
+        >
+          <div className="breadcrumb" style={{ color: 'var(--accent)' }}>MODE B · STANDALONE STUDIO</div>
+          <h2 style={{ fontSize: 16, margin: '4px 0 6px' }}>Generate a full synthetic dataset for independent use</h2>
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
+            Specify an exact output row count (10–500,000), evaluate TSTR or targetless fidelity/privacy, and export CSV or Parquet.
+          </p>
+        </button>
       </div>
 
       <div className="grid-4" style={{ marginBottom: 24 }}>

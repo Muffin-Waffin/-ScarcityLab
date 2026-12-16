@@ -1,4 +1,4 @@
-"""Predictive utility evaluation metrics (Section 5.5)."""
+"""Predictive utility evaluation metrics supporting binary and multiclass classification."""
 
 import numpy as np
 import pandas as pd
@@ -11,6 +11,7 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import label_binarize
 
 
 def evaluate_classifier(
@@ -25,7 +26,7 @@ def evaluate_classifier(
     X_test = test_df.drop(columns=[target_col])
     y_test = test_df[target_col].astype(int)
 
-    # Guard against degenerate synthetic-only edge cases (always include real data in practice)
+    # Guard against degenerate synthetic-only edge cases
     if y_train.nunique() < 2:
         return {
             "accuracy": float("nan"),
@@ -38,13 +39,43 @@ def evaluate_classifier(
 
     pipeline.fit(X_train, y_train)
     y_pred = pipeline.predict(X_test)
-    y_prob = pipeline.predict_proba(X_test)[:, 1]
+    classes = list(pipeline.classes_)
+    n_classes = len(classes)
+
+    if n_classes == 2:
+        y_prob = pipeline.predict_proba(X_test)[:, 1]
+        roc_val = float(roc_auc_score(y_test, y_prob)) if y_test.nunique() >= 2 else float("nan")
+        pr_val = float(average_precision_score(y_test, y_prob)) if y_test.nunique() >= 2 else float("nan")
+        return {
+            "accuracy": float(accuracy_score(y_test, y_pred)),
+            "precision": float(precision_score(y_test, y_pred, zero_division=0)),
+            "recall": float(recall_score(y_test, y_pred, zero_division=0)),
+            "f1": float(f1_score(y_test, y_pred, zero_division=0)),
+            "roc_auc": roc_val,
+            "pr_auc": pr_val,
+        }
+
+    # Multiclass classification: macro-averaged metrics
+    y_proba = pipeline.predict_proba(X_test)
+    roc_val = float("nan")
+    pr_val = float("nan")
+    if set(classes).issubset(set(y_test.unique())):
+        try:
+            roc_val = float(roc_auc_score(y_test, y_proba, multi_class="ovr", average="macro", labels=classes))
+        except Exception:
+            roc_val = float("nan")
+    try:
+        y_bin = label_binarize(y_test, classes=classes)
+        if y_bin.shape[1] == len(classes):
+            pr_val = float(average_precision_score(y_bin, y_proba, average="macro"))
+    except Exception:
+        pr_val = float("nan")
 
     return {
         "accuracy": float(accuracy_score(y_test, y_pred)),
-        "precision": float(precision_score(y_test, y_pred, zero_division=0)),
-        "recall": float(recall_score(y_test, y_pred, zero_division=0)),
-        "f1": float(f1_score(y_test, y_pred, zero_division=0)),
-        "roc_auc": float(roc_auc_score(y_test, y_prob)),
-        "pr_auc": float(average_precision_score(y_test, y_prob)),
+        "precision": float(precision_score(y_test, y_pred, average="macro", zero_division=0)),
+        "recall": float(recall_score(y_test, y_pred, average="macro", zero_division=0)),
+        "f1": float(f1_score(y_test, y_pred, average="macro", zero_division=0)),
+        "roc_auc": roc_val,
+        "pr_auc": pr_val,
     }

@@ -115,6 +115,34 @@ export function ExecutionPage({
         </div>
       </div>
 
+      <div className="card" style={{ marginBottom: 20 }}>
+        <div className="breadcrumb" style={{ marginBottom: 10 }}>Execution Pipeline</div>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          {[
+            ['validating_dataset', '1. Dataset & PII'],
+            ['creating_split_plan', '2. Sealed Split'],
+            ['generating', '3. Synthetic Generation'],
+            ['fitting_classifier', '4. Downstream Models'],
+            ['final_evaluation', '5. Frozen Final Test'],
+            ['completed', '6. Completed'],
+          ].map(([stageKey, label]) => {
+            const cur = String(run.progress_stage || '');
+            const isDone = run.status === 'COMPLETED' || (stageKey === 'validating_dataset' && cur !== 'queued') || (stageKey === 'creating_split_plan' && !['queued', 'validating_dataset'].includes(cur));
+            const isActive = run.status === 'RUNNING' && cur.includes(stageKey.split('_')[0]);
+            return (
+              <span
+                key={stageKey}
+                className={`pill ${isDone ? 'pill--solid-ok' : isActive ? 'pill--info' : ''}`}
+                style={{ fontSize: 12 }}
+              >
+                {isDone ? '✓ ' : isActive ? '◉ ' : '○ '}
+                {label}
+              </span>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="grid-2">
         <div className="card">
           <h2 style={{ fontSize: 15, margin: '0 0 12px' }}>Structured execution log (persisted)</h2>

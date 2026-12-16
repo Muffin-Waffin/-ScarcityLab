@@ -27,11 +27,13 @@ class SuitabilityInput(BaseModel):
 class ExperimentDraftInput(BaseModel):
     dataset_version_id: str = Field(..., description="Dataset version ID.")
     name: str = Field(..., description="Descriptive experiment name.")
-    target_column: str = Field(..., description="Binary target column name.")
-    positive_class: str = Field(..., description="Explicit positive class label.")
+    mode: Literal["augmentation", "standalone"] = Field(default="augmentation", description="Operating mode: 'augmentation' (Augmentation Lab) or 'standalone' (Standalone Studio).")
+    target_column: str | None = Field(default=None, description="Classification target column name (optional for targetless Standalone Studio).")
+    positive_class: str | None = Field(default=None, description="Explicit positive class label (optional).")
+    requested_rows: int | None = Field(default=None, ge=10, le=500000, description="Exact synthetic row count for Standalone Studio.")
     scarcity_levels: list[float] = Field(
         default=[0.1, 0.25, 0.5, 0.75],
-        description="Approved academic default is [0.1, 0.25, 0.5, 0.75]. Only change if user explicitly requests custom levels.",
+        description="Approved academic default is [0.1, 0.25, 0.5, 0.75] training-data availability.",
     )
     generators: list[str] = Field(
         default=["gaussian_copula", "smote"],
@@ -344,6 +346,14 @@ def build_agent_tools(
         _emit("Preparing synthetic dataset export...")
         return _safe_call("export_synthetic_dataset", lambda: tools_svc.export_synthetic_dataset(project_id, run_id, artifact_id))
 
+    def select_candidate(run_id: str) -> str:
+        _emit("Running deterministic candidate selection...")
+        return _safe_call("select_candidate", lambda: tools_svc.select_candidate(project_id, run_id))
+
+    def compare_candidates(run_id: str) -> str:
+        _emit("Comparing candidate rankings...")
+        return _safe_call("compare_candidates", lambda: tools_svc.compare_candidates(project_id, run_id))
+
     lc_tools = [
         StructuredTool.from_function(profile_dataset, name="profile_dataset", description="Profile a dataset version (overview, quality, PII).", args_schema=VersionIdInput),
         StructuredTool.from_function(inspect_dataset_schema, name="inspect_dataset_schema", description="Inspect inferred and confirmed column schema.", args_schema=VersionIdInput),
@@ -370,8 +380,10 @@ def build_agent_tools(
         StructuredTool.from_function(analyse_privacy, name="analyse_privacy", description="Analyse empirical privacy diagnostics (DCR, exact matches) for a run_id.", args_schema=RunIdInput),
         StructuredTool.from_function(compare_shap_importance, name="compare_shap_importance", description="Compare SHAP feature importances for a run_id.", args_schema=RunIdInput),
         StructuredTool.from_function(generate_followup_experiment, name="generate_followup_experiment", description="Propose a targeted follow-up experiment draft based on a completed run.", args_schema=RunIdInput),
-        StructuredTool.from_function(generate_research_report, name="generate_research_report", description="Generate a reproducible 15-section HTML research report for a run_id.", args_schema=RunIdInput),
+        StructuredTool.from_function(generate_research_report, name="generate_research_report", description="Generate a reproducible 19-section HTML research report for a run_id.", args_schema=RunIdInput),
         StructuredTool.from_function(export_synthetic_dataset, name="export_synthetic_dataset", description="Get download link for a generated synthetic CSV artifact.", args_schema=ExportSyntheticInput),
+        StructuredTool.from_function(select_candidate, name="select_candidate", description="Retrieve the deterministic validation-based candidate selection and policy for a run_id.", args_schema=RunIdInput),
+        StructuredTool.from_function(compare_candidates, name="compare_candidates", description="Compare all ranked candidate configurations for a run_id.", args_schema=RunIdInput),
     ]
 
     return lc_tools, pending_approval_holder

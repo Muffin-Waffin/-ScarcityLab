@@ -280,6 +280,7 @@ class Repository:
         positive_class: str,
         configuration: dict[str, Any],
         configuration_hash: str,
+        mode: str = "augmentation",
     ) -> dict[str, Any]:
         eid = new_id("exp")
         now = utc_now()
@@ -289,8 +290,8 @@ class Repository:
                 INSERT INTO experiments (
                     id, project_id, dataset_version_id, name, description,
                     target_column, positive_class, configuration_json,
-                    configuration_hash, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'validated', ?, ?)
+                    configuration_hash, mode, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'validated', ?, ?)
                 """,
                 (
                     eid,
@@ -302,6 +303,7 @@ class Repository:
                     str(positive_class),
                     json.dumps(configuration),
                     configuration_hash,
+                    mode,
                     now,
                     now,
                 ),
@@ -881,3 +883,55 @@ class Repository:
                 (status, utc_now(), approval_id),
             )
         return self.get_approval_event(approval_id)
+
+    # ---- Candidate Selections ----
+    def save_candidate_selection(
+        self,
+        run_id: str,
+        mode: str,
+        selection_policy: str,
+        selected_candidate: dict[str, Any] | None,
+        per_classifier: dict[str, Any],
+        rankings: list[dict[str, Any]],
+        explanation: str,
+        evaluation_version: str = "v1",
+    ) -> dict[str, Any]:
+        sid = new_id("sel")
+        now = utc_now()
+        with get_connection(self.db_path) as conn:
+            conn.execute("DELETE FROM candidate_selections WHERE run_id = ?", (run_id,))
+            conn.execute(
+                """
+                INSERT INTO candidate_selections (
+                    id, run_id, mode, selection_policy, evaluation_version,
+                    selected_candidate_json, per_classifier_json, rankings_json,
+                    explanation, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sid,
+                    run_id,
+                    mode,
+                    selection_policy,
+                    evaluation_version,
+                    json.dumps(selected_candidate),
+                    json.dumps(per_classifier),
+                    json.dumps(rankings),
+                    explanation,
+                    now,
+                ),
+            )
+        return self.get_candidate_selection(run_id)  # type: ignore[return-value]
+
+    def get_candidate_selection(self, run_id: str) -> dict[str, Any] | None:
+        with get_connection(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT * FROM candidate_selections WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            item["selected_candidate"] = json.loads(item.pop("selected_candidate_json"))
+            item["per_classifier"] = json.loads(item.pop("per_classifier_json"))
+            item["rankings"] = json.loads(item.pop("rankings_json"))
+            return item

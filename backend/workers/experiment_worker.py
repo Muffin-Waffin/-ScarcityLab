@@ -1,4 +1,4 @@
-"""Persisted background execution engine for ScarcityLab experiments."""
+"""Persisted background execution engine for ScarcityLab Augmentation Lab & Standalone Studio."""
 
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -14,15 +14,16 @@ from sklearn.metrics import confusion_matrix
 from sklearn.model_selection import train_test_split
 
 from backend.persistence.repository import Repository, new_id, utc_now
+from backend.services.recommendation_service import select_candidates
 from src.config import ExperimentConfig
 from src.evaluate_fidelity import evaluate_statistical_fidelity
 from src.evaluate_privacy import evaluate_quality_and_privacy
 from src.evaluate_utility import evaluate_classifier
 from src.explainability import compute_shap_importance
-from src.generators import generate_synthetic_data
+from src.generators import generate_synthetic_data, run_generator_adapter
 from src.models import build_classifier
 from src.pii_scanner import apply_pii_actions
-from src.preprocessing import impute_and_clip_for_generation
+from src.preprocessing import create_auditable_dev_test_split, impute_and_clip_for_generation
 
 
 def _software_versions() -> dict[str, str]:
@@ -50,18 +51,28 @@ class ExperimentWorker:
         if not exp:
             raise ValueError(f"Experiment '{experiment_id}' not found.")
 
-        # Idempotent guard: if an active run already exists for this experiment, return it
         for r in self.repo.list_runs(experiment_id):
             if r["status"] in ("QUEUED", "RUNNING") and not r["is_demo"]:
                 return r
 
         cfg = exp["configuration"]
+        mode = cfg.get("mode") or exp.get("mode") or "augmentation"
+        has_target = bool(cfg.get("has_target", bool(exp.get("target_column"))))
         master_seed = int(cfg.get("master_seed", 42))
+
         protocol = {
-            "split_protocol": "80% development / 20% sealed final test; repeated stratified 80/20 train/validation within development.",
+            "mode": mode,
+            "has_target": has_target,
+            "split_protocol": (
+                "Standalone Studio: 80% development / 20% sealed final test; generators fitted on development training fold only; "
+                + ("TSTR validation + frozen final-test evaluation." if has_target else "targetless fidelity, validity, and privacy evaluation.")
+                if mode == "standalone"
+                else "Augmentation Lab: 80% development / 20% sealed final test; repeated stratified 80/20 train/validation within development; frozen final-test evaluation on selected candidate."
+            ),
             "test_size": cfg.get("test_size", 0.20),
             "val_size_within_dev": cfg.get("val_size_within_dev", 0.20),
-            "repetitions": cfg.get("repetitions", 3),
+            "repetitions": cfg.get("repetitions", 3 if mode == "augmentation" else 1),
+            "requested_rows": cfg.get("requested_rows"),
             "threshold_policy": cfg.get("threshold_policy", "fixed_0.5"),
         }
         run = self.repo.create_run(
@@ -72,11 +83,16 @@ class ExperimentWorker:
             is_demo=False,
         )
 
-        # Create persisted RunJob rows for every condition
         jobs: list[dict[str, Any]] = []
-        for rep in range(int(cfg["repetitions"])):
-            for scarcity in cfg["scarcity_levels"]:
-                for clf in cfg["classifiers"]:
+        reps = int(cfg.get("repetitions", 1))
+        scarcities = cfg.get("scarcity_levels", [1.0])
+        generators = cfg.get("generators", ["gaussian_copula"])
+        ratios = cfg.get("synthetic_ratios", [1.0])
+        classifiers = cfg.get("classifiers", []) if has_target else []
+
+        for rep in range(reps):
+            for scarcity in scarcities:
+                for clf in classifiers:
                     jobs.append(
                         {
                             "id": new_id("job"),
@@ -89,9 +105,24 @@ class ExperimentWorker:
                             "progress_stage": "queued",
                         }
                     )
-                for gen in cfg["generators"]:
-                    for ratio in cfg["synthetic_ratios"]:
-                        for clf in cfg["classifiers"]:
+                for gen in generators:
+                    for ratio in ratios:
+                        if classifiers:
+                            for clf in classifiers:
+                                jobs.append(
+                                    {
+                                        "id": new_id("job"),
+                                        "scarcity_level": float(scarcity),
+                                        "repetition_index": rep,
+                                        "generator_name": gen,
+                                        "synthetic_ratio": float(ratio),
+                                        "classifier_name": clf,
+                                        "status": "QUEUED",
+                                        "progress_stage": "queued",
+                                    }
+                                )
+                        else:
+                            # Targetless Standalone Studio job
                             jobs.append(
                                 {
                                     "id": new_id("job"),
@@ -99,7 +130,7 @@ class ExperimentWorker:
                                     "repetition_index": rep,
                                     "generator_name": gen,
                                     "synthetic_ratio": float(ratio),
-                                    "classifier_name": clf,
+                                    "classifier_name": "none",
                                     "status": "QUEUED",
                                     "progress_stage": "queued",
                                 }
@@ -107,7 +138,7 @@ class ExperimentWorker:
 
         self.repo.create_run_jobs(run["id"], jobs)
         self.repo.add_run_event(
-            run["id"], "INFO", "queued", f"Queued {len(jobs)} jobs for experiment '{exp['name']}'."
+            run["id"], "INFO", "queued", f"Queued {len(jobs)} jobs for {mode} experiment '{exp['name']}'."
         )
         self.executor.submit(self._execute_run, run["id"])
         return self.repo.get_run(run["id"])  # type: ignore[return-value]
@@ -178,23 +209,23 @@ class ExperimentWorker:
 
         try:
             cfg = exp["configuration"]
-            target_col = exp["target_column"]
+            mode = cfg.get("mode") or exp.get("mode") or "augmentation"
+            has_target = bool(cfg.get("has_target", bool(exp.get("target_column"))))
+            target_col: str | None = exp["target_column"] if has_target else None
             pos_class = str(exp["positive_class"])
             master_seed = int(run["master_seed"])
+            requested_rows = cfg.get("requested_rows")
 
             df = pd.read_csv(version["file_path"]).copy()
-            # Apply persisted PII actions (never log raw PII values)
-            df, pii_msgs = apply_pii_actions(df, version.get("pii_actions"), target_col=target_col)
+            df, pii_msgs = apply_pii_actions(df, version.get("pii_actions"), target_col=target_col or "")
             for m in pii_msgs:
                 self.repo.add_run_event(run_id, "INFO", "pii_shield", m)
 
-            # Drop user-excluded columns
             excluded = [c for c in cfg.get("excluded_columns", []) if c in df.columns and c != target_col]
             if excluded:
                 df = df.drop(columns=excluded)
                 self.repo.add_run_event(run_id, "INFO", "preprocessing", f"Excluded columns: {', '.join(excluded)}.")
 
-            # Optional documented transformation for composite Blood Pressure strings (e.g. "126/83")
             if cfg.get("split_composite_bp", True):
                 for col in list(df.columns):
                     if col == target_col or not (pd.api.types.is_object_dtype(df[col]) or pd.api.types.is_string_dtype(df[col])):
@@ -212,28 +243,35 @@ class ExperimentWorker:
                             f"Split composite feature '{col}' into numeric '{col}_systolic' and '{col}_diastolic'.",
                         )
 
-            # Explicit positive class mapping (never rely on lexical ordering)
-            df[target_col] = (df[target_col].astype(str) == pos_class).astype(int)
+            target_label_map: dict[str, int] = {}
+            if target_col is not None:
+                df = df.dropna(subset=[target_col]).reset_index(drop=True)
+                uniq = sorted({str(v) for v in df[target_col].unique()})
+                if len(uniq) == 2:
+                    other = [u for u in uniq if u != pos_class][0]
+                    target_label_map = {other: 0, pos_class: 1}
+                else:
+                    target_label_map = {lbl: idx for idx, lbl in enumerate(uniq)}
+                df[target_col] = df[target_col].astype(str).map(target_label_map).astype(int)
 
-            # 1. Sealed 80% development / 20% final test split (final test is NEVER touched below)
-            dev_df, _sealed_test_df = train_test_split(
+            # 1. Auditable 80% development / 20% sealed final test split
+            dev_df, sealed_test_df, split_plan = create_auditable_dev_test_split(
                 df,
+                target_col=target_col,
                 test_size=float(cfg.get("test_size", 0.20)),
-                stratify=df[target_col],
-                random_state=master_seed,
+                random_seed=master_seed,
             )
-            dev_df = dev_df.reset_index(drop=True)
             self.repo.add_run_event(
                 run_id,
                 "INFO",
                 "creating_split_plan",
-                f"Created sealed split: {len(dev_df)} development rows, {len(_sealed_test_df)} sealed final-test rows.",
+                f"Created auditable sealed split (stratified={split_plan.stratified}): "
+                f"{len(dev_df)} development rows, {len(sealed_test_df)} sealed final-test rows.",
             )
 
             jobs = self.repo.list_run_jobs(run_id)
             queued_jobs = [j for j in jobs if j["status"] == "QUEUED"]
 
-            # Cache synthetic datasets per (rep, scarcity, generator, ratio) so 3 classifiers reuse the same synthetic draw
             synth_cache: dict[tuple[int, float, str, float], dict[str, Any]] = {}
             split_cache: dict[tuple[int, float], tuple[pd.DataFrame, pd.DataFrame]] = {}
 
@@ -253,17 +291,19 @@ class ExperimentWorker:
 
                 try:
                     if (rep, scarcity) not in split_cache:
+                        strat_dev = dev_df[target_col] if (target_col and dev_df[target_col].value_counts().min() >= 2) else None
                         train_fold, val_fold = train_test_split(
                             dev_df,
                             test_size=float(cfg.get("val_size_within_dev", 0.20)),
-                            stratify=dev_df[target_col],
+                            stratify=strat_dev,
                             random_state=rep_seed,
                         )
                         if scarcity < 1.0:
+                            strat_tf = train_fold[target_col] if (target_col and train_fold[target_col].value_counts().min() >= 2) else None
                             sub_train, _ = train_test_split(
                                 train_fold,
                                 train_size=scarcity,
-                                stratify=train_fold[target_col],
+                                stratify=strat_tf,
                                 random_state=rep_seed,
                             )
                         else:
@@ -277,7 +317,7 @@ class ExperimentWorker:
 
                     real_train, val_clean = split_cache[(rep, scarcity)]
 
-                    if gen is None:
+                    if gen is None and target_col is not None:
                         # Real-only baseline job
                         self.repo.update_job_status(job["id"], "RUNNING", "fitting_classifier")
                         pipe = build_classifier(clf_name, real_train, target_col, rep_seed)
@@ -285,32 +325,32 @@ class ExperimentWorker:
                         cm = self._safe_confusion(pipe, val_clean, target_col)
                         self._persist_utility_metrics(run_id, job["id"], "validation", metrics, cm, len(real_train), 0)
 
-                        # SHAP on repetition 0 for explainability comparison
                         if rep == 0:
                             self._persist_shap(run_id, job["id"], pipe, real_train, val_clean, target_col, clf_name)
 
                         self.repo.update_job_status(job["id"], "COMPLETED", "completed", completed=True)
                     else:
-                        # Augmented job
-                        cache_key = (rep, scarcity, str(gen), float(ratio))
+                        # Candidate generation job
+                        cache_key = (rep, scarcity, str(gen), float(ratio or 1.0))
                         if cache_key not in synth_cache:
                             self.repo.update_run_status(run_id, "RUNNING", f"generating_{gen}")
                             self.repo.update_job_status(job["id"], "RUNNING", "fitting_generator")
 
-                            minority_only = cfg.get("balancing_mode") == "minority_50_50"
-                            if minority_only:
+                            minority_only = (mode == "augmentation") and (cfg.get("balancing_mode") == "minority_50_50")
+                            if mode == "standalone" and requested_rows is not None:
+                                n_synth = int(requested_rows)
+                            elif minority_only and target_col is not None:
                                 n_maj = int((real_train[target_col] == 0).sum())
                                 n_min = int((real_train[target_col] == 1).sum())
-                                n_synth = max(1, n_maj - n_min) if n_maj > n_min else max(1, int(round(float(ratio) * len(real_train))))
+                                n_synth = max(1, n_maj - n_min) if n_maj > n_min else max(1, int(round(float(ratio or 1.0) * len(real_train))))
                             else:
-                                n_synth = max(1, int(round(float(ratio) * len(real_train))))
+                                n_synth = max(1, int(round(float(ratio or 1.0) * len(real_train))))
 
-                            # Guard SMOTE minority count constraint
-                            if gen == "smote" and minority_only and int((real_train[target_col] == 1).sum()) < 2:
-                                raise ValueError("SMOTE skipped: fewer than 2 minority-class rows in this scarcity subset.")
+                            if gen == "smote" and minority_only and target_col is not None and int((real_train[target_col] == 1).sum()) < 2:
+                                raise ValueError("SMOTE skipped: fewer than 2 minority-class rows in this training subset.")
 
-                            synth_df = generate_synthetic_data(
-                                real_train,
+                            gen_res = run_generator_adapter(
+                                train_df=real_train,
                                 target_col=target_col,
                                 generator_name=str(gen),
                                 num_samples=n_synth,
@@ -318,23 +358,46 @@ class ExperimentWorker:
                                 batch_size=self.config.batch_size,
                                 random_seed=rep_seed,
                                 minority_only=minority_only,
+                                training_dataset_ref=f"{version['id']}:rep{rep}:s{int(round(scarcity*100))}",
+                                generate_fn=generate_synthetic_data,
                             )
+                            if gen_res.errors:
+                                raise RuntimeError("; ".join(gen_res.errors))
+                            for w in gen_res.warnings:
+                                self.repo.add_run_event(run_id, "WARN", "generator_warning", w, run_job_id=job["id"])
 
-                            # Save synthetic CSV artifact + provenance metadata sidecar (rep 0)
+                            synth_df = gen_res.synthetic_df
+                            if mode == "standalone" and requested_rows is not None:
+                                assert len(synth_df) == int(requested_rows), (
+                                    f"Output row count mismatch: expected {requested_rows}, got {len(synth_df)}"
+                                )
+
                             if rep == 0:
                                 sc_pct = int(round(scarcity * 100))
-                                csv_name = f"synth_s{sc_pct}_{gen}_r{ratio}_rep{rep}.csv"
+                                csv_name = (
+                                    f"standalone_{gen}_{n_synth}rows_rep{rep}.csv"
+                                    if mode == "standalone"
+                                    else f"synth_s{sc_pct}_{gen}_r{ratio}_rep{rep}.csv"
+                                )
                                 meta_payload = {
+                                    "candidate_id": gen_res.candidate_id,
+                                    "mode": mode,
                                     "source_dataset_version_id": version["id"],
                                     "generator": gen,
+                                    "model_family": gen_res.model_family,
                                     "configuration": cfg,
                                     "random_seed": rep_seed,
                                     "scarcity_level": scarcity,
-                                    "synthetic_ratio": ratio,
-                                    "balancing_mode": cfg.get("balancing_mode", "preserve"),
+                                    "synthetic_ratio": float(ratio or 1.0),
+                                    "requested_rows": requested_rows,
+                                    "generated_rows": int(len(synth_df)),
+                                    "duration_seconds": gen_res.duration_seconds,
+                                    "feature_schema": gen_res.feature_schema,
+                                    "target_label_map": target_label_map,
                                     "created_at": utc_now(),
                                     "evaluation_run_id": run_id,
                                     "provenance": "SYNTHETIC",
+                                    "export_policy": "evaluation_consistent_dev_fit",
                                     "privacy_note": "Empirical diagnostics only; not anonymous or differentially private.",
                                 }
                                 self._save_artifact_file(
@@ -356,21 +419,44 @@ class ExperimentWorker:
                                     meta_payload,
                                 )
 
-                            fid = evaluate_statistical_fidelity(real_train, synth_df, target_col)
+                            fid = evaluate_statistical_fidelity(
+                                real_train, synth_df, target_col, include_feature_details=True
+                            )
                             priv = evaluate_quality_and_privacy(real_train, val_clean, synth_df, target_col)
-                            synth_cache[cache_key] = {"synth_df": synth_df, "fidelity": fid, "privacy": priv}
+                            synth_cache[cache_key] = {
+                                "synth_df": synth_df,
+                                "fidelity": fid,
+                                "privacy": priv,
+                                "duration": gen_res.duration_seconds,
+                                "candidate_id": gen_res.candidate_id,
+                            }
 
                         cached = synth_cache[cache_key]
                         synth_df = cached["synth_df"]
-                        aug_train = pd.concat([real_train, synth_df], ignore_index=True)
 
-                        self.repo.update_job_status(job["id"], "RUNNING", "fitting_classifier")
-                        pipe = build_classifier(clf_name, aug_train, target_col, rep_seed)
-                        metrics = evaluate_classifier(pipe, aug_train, val_clean, target_col)
-                        cm = self._safe_confusion(pipe, val_clean, target_col)
-                        self._persist_utility_metrics(run_id, job["id"], "validation", metrics, cm, len(real_train), len(synth_df))
+                        if has_target and target_col is not None and clf_name != "none":
+                            # Mode A: Real + Synthetic | Mode B (Standalone TSTR): Synthetic-only
+                            train_input = (
+                                synth_df
+                                if mode == "standalone"
+                                else pd.concat([real_train, synth_df], ignore_index=True)
+                            )
+                            self.repo.update_job_status(job["id"], "RUNNING", "fitting_classifier")
+                            pipe = build_classifier(clf_name, train_input, target_col, rep_seed)
+                            metrics = evaluate_classifier(pipe, train_input, val_clean, target_col)
+                            cm = self._safe_confusion(pipe, val_clean, target_col)
+                            self._persist_utility_metrics(
+                                run_id,
+                                job["id"],
+                                "validation",
+                                metrics,
+                                cm,
+                                0 if mode == "standalone" else len(real_train),
+                                len(synth_df),
+                            )
+                            if rep == 0:
+                                self._persist_shap(run_id, job["id"], pipe, train_input, val_clean, target_col, clf_name)
 
-                        # Store fidelity, quality, and privacy diagnostics
                         self.repo.insert_diagnostic_results(
                             [
                                 {
@@ -387,8 +473,12 @@ class ExperimentWorker:
                                     "dimension": "quality",
                                     "diagnostic_name": "data_quality",
                                     "value": {
+                                        "total_synth_records": cached["privacy"].get("total_synth_records"),
+                                        "valid_record_count": cached["privacy"].get("valid_record_count"),
+                                        "invalid_record_count": cached["privacy"].get("invalid_record_count"),
                                         "invalid_record_rate": cached["privacy"].get("invalid_record_rate"),
                                         "synth_internal_dup_rate": cached["privacy"].get("synth_internal_dup_rate"),
+                                        "real_train_internal_dup_rate": cached["privacy"].get("real_train_internal_dup_rate"),
                                     },
                                 },
                                 {
@@ -404,10 +494,6 @@ class ExperimentWorker:
                                 },
                             ]
                         )
-
-                        if rep == 0:
-                            self._persist_shap(run_id, job["id"], pipe, aug_train, val_clean, target_col, clf_name)
-
                         self.repo.update_job_status(job["id"], "COMPLETED", "completed", completed=True)
                 except Exception as job_exc:
                     safe_msg = str(job_exc)[:300]
@@ -427,6 +513,88 @@ class ExperimentWorker:
                 self.repo.update_run_status(run_id, "CANCELLED", "cancelled", completed=True)
                 self.repo.add_run_event(run_id, "WARN", "cancelled", "Run cancelled by user.")
                 return
+
+            # Deterministic candidate selection on validation results ONLY
+            all_jobs = self.repo.list_run_jobs(run_id)
+            all_metrics = self.repo.list_metric_results(run_id)
+            all_diags = self.repo.list_diagnostic_results(run_id)
+            sel = select_candidates(
+                run=run,
+                jobs=all_jobs,
+                metrics=all_metrics,
+                diagnostics=all_diags,
+                mode=mode,
+                has_target=has_target,
+                primary_metric=cfg.get("primary_metric", "f1"),
+                preferred_classifier=cfg.get("preferred_classifier"),
+            )
+            self.repo.save_candidate_selection(
+                run_id=run_id,
+                mode=mode,
+                selection_policy=sel["selection_policy"],
+                selected_candidate=sel["selected_candidate"],
+                per_classifier=sel["per_classifier"],
+                rankings=sel["rankings"],
+                explanation=sel["explanation"],
+                evaluation_version=sel["evaluation_version"],
+            )
+            self.repo.add_run_event(run_id, "INFO", "candidate_selection", sel["explanation"])
+
+            # Frozen final evaluation on the 20% sealed test set (never used for selection)
+            selected = sel.get("selected_candidate")
+            if has_target and target_col is not None and selected is not None:
+                self.repo.update_run_status(run_id, "RUNNING", "final_evaluation")
+                try:
+                    sc = float(selected["scarcity_level"])
+                    gen = str(selected["generator"])
+                    rat = float(selected["synthetic_ratio"])
+                    clf = str(selected["classifier"])
+                    rep0_key = (0, sc, gen, rat)
+                    if (0, sc) in split_cache and rep0_key in synth_cache:
+                        real_tr, _ = split_cache[(0, sc)]
+                        _, sealed_clean = impute_and_clip_for_generation(real_tr, sealed_test_df, target_col)
+                        synth_df = synth_cache[rep0_key]["synth_df"]
+
+                        # Real-only baseline on sealed test
+                        base_job_id = next(
+                            (j["id"] for j in all_jobs if j["generator_name"] is None and j["classifier_name"] == clf and float(j["scarcity_level"]) == sc and j["status"] == "COMPLETED"),
+                            None,
+                        )
+                        if base_job_id:
+                            b_pipe = build_classifier(clf, real_tr, target_col, master_seed)
+                            b_metrics = evaluate_classifier(b_pipe, real_tr, sealed_clean, target_col)
+                            b_cm = self._safe_confusion(b_pipe, sealed_clean, target_col)
+                            self._persist_utility_metrics(run_id, base_job_id, "final_test", b_metrics, b_cm, len(real_tr), 0)
+
+                        # Selected candidate on sealed test
+                        cand_job_id = (selected.get("supporting_job_ids") or [None])[0]
+                        if cand_job_id:
+                            train_input = synth_df if mode == "standalone" else pd.concat([real_tr, synth_df], ignore_index=True)
+                            c_pipe = build_classifier(clf, train_input, target_col, master_seed)
+                            c_metrics = evaluate_classifier(c_pipe, train_input, sealed_clean, target_col)
+                            c_cm = self._safe_confusion(c_pipe, sealed_clean, target_col)
+                            self._persist_utility_metrics(
+                                run_id,
+                                cand_job_id,
+                                "final_test",
+                                c_metrics,
+                                c_cm,
+                                0 if mode == "standalone" else len(real_tr),
+                                len(synth_df),
+                            )
+                            self.repo.add_run_event(
+                                run_id,
+                                "INFO",
+                                "final_evaluation",
+                                f"Frozen final-test evaluation on {len(sealed_clean)} held-out rows completed for {gen} ({clf}).",
+                            )
+                except Exception as eval_exc:
+                    self.repo.add_run_event(
+                        run_id,
+                        "WARN",
+                        "final_evaluation",
+                        f"Final held-out test evaluation skipped: {str(eval_exc)[:200]}",
+                    )
 
             final_jobs = self.repo.list_run_jobs(run_id)
             n_failed = sum(1 for j in final_jobs if j["status"] == "FAILED")
@@ -449,8 +617,11 @@ class ExperimentWorker:
         try:
             y_true = val_df[target_col].astype(int).to_numpy()
             y_pred = pipe.predict(val_df.drop(columns=[target_col]))
-            tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
-            return {"tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp)}
+            labels = sorted(set(y_true.tolist()) | set(y_pred.tolist()))
+            if len(labels) == 2:
+                tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=labels).ravel()
+                return {"tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp)}
+            return {"matrix": confusion_matrix(y_true, y_pred, labels=labels).tolist()}
         except Exception:
             return {}
 
@@ -460,7 +631,7 @@ class ExperimentWorker:
         job_id: str,
         split_name: str,
         metrics: dict[str, float],
-        cm: dict[str, int],
+        cm: dict[str, Any],
         n_real: int,
         n_synth: int,
     ) -> None:
