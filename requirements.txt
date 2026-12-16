@@ -1,0 +1,16 @@
+pandas==2.3.3
+numpy==2.5.5
+scikit-learn==1.10.0
+xgboost==3.4.1
+sdv==2.2.0
+scipy==1.18.1
+matplotlib==3.11.2
+seaborn==0.13.2
+shap==0.54.1
+streamlit==1.68.0
+pytest==9.2.0
+langgraph>=0.2.0
+langchain-core>=0.3.0
+langchain-openai>=0.2.0
+langchain-google-genai>=2.0.0
+python-dotenv>=1.0.0
