@@ -22,11 +22,10 @@ RUN pip install --no-cache-dir --upgrade pip && \
 
 COPY src/ ./src/
 COPY backend/ ./backend/
-COPY data/ ./data/
 COPY experiments/ ./experiments/
 COPY --from=frontend-builder /app/web/dist ./web/dist
 
-RUN mkdir -p /app/results && \
+RUN mkdir -p /app/data/raw /app/data/processed /app/results && \
     useradd --create-home --shell /bin/bash appuser && \
     chown -R appuser:appuser /app
 
