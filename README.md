@@ -53,4 +53,4 @@ Open `http://127.0.0.1:8000`:
   - Release 1 supports **tabular binary classification** only.
   - Empirical exact-match and Distance to Closest Record (DCR) checks are diagnostic signals only; they do **not** provide formal differential privacy or anonymity guarantees.
   - Keyed HMAC-SHA256 pseudonymisation (`SCARCITYLAB_HMAC_SECRET`) is still pseudonymous, not anonymous.
-# -ScarcityLab
+# ScarcityLab
