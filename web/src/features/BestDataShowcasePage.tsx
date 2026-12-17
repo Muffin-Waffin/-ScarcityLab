@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import { api, apiUrl } from '../lib/api';
 
 function fmt(v: number | null | undefined, d = 4) {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return 'N/A';
@@ -68,7 +68,7 @@ export function BestDataShowcasePage({
             ← Full Results Lab
           </button>
           {activeArtifact && (
-            <a className="btn btn--primary" href={`/api/artifacts/${activeArtifact.id}/download`}>
+            <a className="btn btn--primary" href={apiUrl(`/api/artifacts/${activeArtifact.id}/download`)}>
               ↓ Download Best CSV
             </a>
           )}
@@ -125,7 +125,7 @@ export function BestDataShowcasePage({
             <strong style={{ fontSize: 14 }}>Generated Synthetic Datasets ({csvArtifacts.length})</strong>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {metaArtifacts.slice(0, 2).map((m: any) => (
-                <a key={m.id} className="btn btn--outline" style={{ height: 28, fontSize: 12 }} href={`/api/artifacts/${m.id}/download`}>
+                <a key={m.id} className="btn btn--outline" style={{ height: 28, fontSize: 12 }} href={apiUrl(`/api/artifacts/${m.id}/download`)}>
                   ↓ {m.filename}
                 </a>
               ))}
@@ -207,7 +207,7 @@ export function BestDataShowcasePage({
             ))}
           </div>
           {activeArtifact && (
-            <a className="btn btn--outline" style={{ height: 30, fontSize: 12 }} href={`/api/artifacts/${activeArtifact.id}/download`}>
+            <a className="btn btn--outline" style={{ height: 30, fontSize: 12 }} href={apiUrl(`/api/artifacts/${activeArtifact.id}/download`)}>
               ↓ Download {activeArtifact.filename}
             </a>
           )}

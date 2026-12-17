@@ -1,6 +1,13 @@
-/** Typed API client for ScarcityLab backend with Bearer token support. */
+/** Typed API client for ScarcityLab backend with Bearer token and configurable base URL support. */
 
 const TOKEN_KEY = 'scarcitylab-auth-token';
+const RAW_API_BASE = (import.meta as any).env?.VITE_API_BASE_URL || '';
+export const API_BASE = String(RAW_API_BASE).replace(/\/+$/, '');
+
+export function apiUrl(path: string): string {
+  if (!path.startsWith('/')) return path;
+  return `${API_BASE}${path}`;
+}
 
 export function getAuthToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -17,7 +24,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  const res = await fetch(url, { ...init, headers });
+  const res = await fetch(apiUrl(url), { credentials: 'include', ...init, headers });
   const text = await res.text();
   let data: any = null;
   try {

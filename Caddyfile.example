@@ -1,12 +1,7 @@
-# Example Caddy reverse-proxy configuration with automatic HTTPS and Basic Auth.
-# Generate password hash with: caddy hash-password --plaintext 'your-strong-password'
+# Example Caddy reverse-proxy configuration for EC2 API backend with automatic HTTPS.
+# Point your DNS A record for api.yourdomain.com to your EC2 public IP.
 
-scarcitylab.example.com {
+api.yourdomain.com {
     encode gzip zstd
-
-    basicauth {
-        researcher $2a$14$REPLACE_WITH_CADDY_HASH
-    }
-
     reverse_proxy 127.0.0.1:8000
 }

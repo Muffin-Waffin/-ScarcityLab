@@ -6,10 +6,11 @@ set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/scarcitylab}"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SKIP_FRONTEND_BUILD="${SKIP_FRONTEND_BUILD:-1}"
 
-echo "[1/6] Installing system packages (Python 3.12, libgomp1, Node.js 22, Caddy)..."
+echo "[1/6] Installing system packages (Python 3.12, libgomp1, libpq-dev)..."
 apt-get update -y
-apt-get install -y --no-install-recommends curl ca-certificates gnupg software-properties-common libgomp1
+apt-get install -y --no-install-recommends curl ca-certificates gnupg software-properties-common libgomp1 libpq-dev
 
 if ! command -v python3.12 >/dev/null 2>&1; then
   add-apt-repository -y ppa:deadsnakes/ppa
@@ -19,9 +20,11 @@ else
   apt-get install -y python3.12-venv
 fi
 
-if ! command -v node >/dev/null 2>&1; then
-  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
-  apt-get install -y nodejs
+if [ "${SKIP_FRONTEND_BUILD}" != "1" ]; then
+  if ! command -v node >/dev/null 2>&1; then
+    curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+    apt-get install -y nodejs
+  fi
 fi
 
 echo "[2/6] Syncing application to ${APP_DIR}..."
@@ -34,11 +37,15 @@ python3.12 -m venv .venv
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -r requirements.txt
 
-echo "[4/6] Building React production frontend..."
-cd "${APP_DIR}/web"
-npm ci
-npm run build
-cd "${APP_DIR}"
+if [ "${SKIP_FRONTEND_BUILD}" != "1" ]; then
+  echo "[4/6] Building React production frontend..."
+  cd "${APP_DIR}/web"
+  npm ci
+  npm run build
+  cd "${APP_DIR}"
+else
+  echo "[4/6] Skipping frontend build (hosted on Vercel; set SKIP_FRONTEND_BUILD=0 to build locally)."
+fi
 
 echo "[5/6] Configuring .env and results directory..."
 mkdir -p "${APP_DIR}/results" "${APP_DIR}/data/raw" "${APP_DIR}/data/processed"
@@ -56,5 +63,6 @@ systemctl daemon-reload
 systemctl enable scarcitylab
 systemctl restart scarcitylab
 
-echo "Done! ScarcityLab is running on 127.0.0.1:8000."
+echo "Done! ScarcityLab API is running on 127.0.0.1:8000."
+echo "Next: Edit ${APP_DIR}/.env to set DATABASE_URL (Render PostgreSQL), SCARCITYLAB_FRONTEND_URL, and SCARCITYLAB_CORS_ORIGINS, then run: sudo systemctl restart scarcitylab"
 echo "Check health: curl http://127.0.0.1:8000/api/health"

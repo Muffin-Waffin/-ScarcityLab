@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import { api, apiUrl } from '../lib/api';
 
 export function AuthGate({
   onAuthenticated,
@@ -146,7 +146,7 @@ export function AuthGate({
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <a
-              href={providers.google ? '/api/auth/oauth/google/start' : undefined}
+              href={providers.google ? apiUrl('/api/auth/oauth/google/start') : undefined}
               className="btn btn--outline"
               aria-disabled={!providers.google}
               title={providers.google ? 'Sign in with Google' : 'Set GOOGLE_OAUTH_CLIENT_ID & SECRET in .env to enable'}
@@ -155,7 +155,7 @@ export function AuthGate({
               Google
             </a>
             <a
-              href={providers.github ? '/api/auth/oauth/github/start' : undefined}
+              href={providers.github ? apiUrl('/api/auth/oauth/github/start') : undefined}
               className="btn btn--outline"
               aria-disabled={!providers.github}
               title={providers.github ? 'Sign in with GitHub' : 'Set GITHUB_OAUTH_CLIENT_ID & SECRET in .env to enable'}

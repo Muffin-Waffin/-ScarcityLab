@@ -129,9 +129,14 @@ class SQLiteCheckpointSaver(BaseCheckpointSaver[str]):
         with get_connection(self.db_path) as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO langgraph_checkpoints
+                INSERT INTO langgraph_checkpoints
                     (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (thread_id, checkpoint_ns, checkpoint_id) DO UPDATE SET
+                    parent_checkpoint_id = excluded.parent_checkpoint_id,
+                    type = excluded.type,
+                    checkpoint = excluded.checkpoint,
+                    metadata = excluded.metadata
                 """,
                 (
                     thread_id,
@@ -168,16 +173,21 @@ class SQLiteCheckpointSaver(BaseCheckpointSaver[str]):
             for idx, (channel, value) in enumerate(writes):
                 write_idx = WRITES_IDX_MAP.get(channel, idx)
                 val_type, val_bytes = self.serde.dumps_typed(value)
-                sql = (
-                    "INSERT OR IGNORE INTO langgraph_writes"
+                conflict_clause = (
+                    "ON CONFLICT (thread_id, checkpoint_ns, checkpoint_id, task_id, idx) DO NOTHING"
                     if write_idx >= 0
-                    else "INSERT OR REPLACE INTO langgraph_writes"
+                    else """ON CONFLICT (thread_id, checkpoint_ns, checkpoint_id, task_id, idx) DO UPDATE SET
+                        channel = excluded.channel,
+                        type = excluded.type,
+                        value = excluded.value,
+                        task_path = excluded.task_path"""
                 )
                 conn.execute(
                     f"""
-                    {sql}
+                    INSERT INTO langgraph_writes
                         (thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, value, task_path)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    {conflict_clause}
                     """,
                     (
                         thread_id,

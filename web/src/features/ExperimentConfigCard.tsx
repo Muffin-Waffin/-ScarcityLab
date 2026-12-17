@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { apiFetch } from '../lib/api';
+import { api, apiFetch } from '../lib/api';
 
 const ALL_GENS = ['gaussian_copula', 'ctgan', 'tvae', 'smote'];
 const ALL_SCARCITY = [0.1, 0.25, 0.5, 0.75];
@@ -56,13 +56,7 @@ export function ExperimentConfigCard({
             classifiers: exp?.configuration?.classifiers || ['logistic_regression', 'random_forest'],
           }
         : undefined;
-      const res = await fetch(`/api/approvals/${artifact.approval_id}/approve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updated ? { updated_config: updated } : {}),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error?.message || 'Approval failed');
+      const data = await api.approveAction(artifact.approval_id, updated);
       setStatus('APPROVED');
       onApproved(data.run.id);
     } catch (err: any) {
@@ -75,7 +69,7 @@ export function ExperimentConfigCard({
   async function handleReject() {
     setBusy(true);
     try {
-      await fetch(`/api/approvals/${artifact.approval_id}/reject`, { method: 'POST' });
+      await api.rejectAction(artifact.approval_id);
       setStatus('REJECTED');
       onRejected();
     } finally {

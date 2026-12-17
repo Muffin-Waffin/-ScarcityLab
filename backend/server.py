@@ -14,6 +14,7 @@ import pandas as pd
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.routing import Mount, Route
@@ -32,7 +33,7 @@ from src.preprocessing import (
     get_feature_types,
     impute_and_clip_for_generation,
 )
-from backend.persistence.database import init_db
+from backend.persistence.database import init_db, is_postgres
 from backend.persistence.repository import Repository
 from backend.routes.auth import make_auth_routes
 from backend.routes.conversations import make_conversation_routes
@@ -102,6 +103,7 @@ async def health(request: Request) -> JSONResponse:
         {
             "status": "ok" if db_ok else "degraded",
             "database": "ok" if db_ok else "error",
+            "database_backend": "postgresql" if is_postgres() else "sqlite",
             "frontend_ready": WEB_DIST_DIR.exists(),
             "dataset": CONFIG.dataset_name,
             "supported_datasets": list(SUPPORTED_DATASETS.keys()),
@@ -867,10 +869,34 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 if STATIC_DIR.exists():
     routes.append(Mount("/", app=StaticFiles(directory=str(STATIC_DIR), html=True), name="frontend"))
 
+
+def _get_cors_origins() -> list[str]:
+    raw = os.environ.get("SCARCITYLAB_CORS_ORIGINS", "")
+    origins = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+    frontend_url = os.environ.get("SCARCITYLAB_FRONTEND_URL", "").strip().rstrip("/")
+    if frontend_url and frontend_url not in origins:
+        origins.append(frontend_url)
+    return origins
+
+
+_CORS_ORIGINS = _get_cors_origins()
+_MIDDLEWARE: list[Middleware] = []
+if _CORS_ORIGINS:
+    _MIDDLEWARE.append(
+        Middleware(
+            CORSMiddleware,
+            allow_origins=_CORS_ORIGINS,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+    )
+_MIDDLEWARE.append(Middleware(SecurityHeadersMiddleware))
+
 app = Starlette(
     debug=False,
     routes=routes,
-    middleware=[Middleware(SecurityHeadersMiddleware)],
+    middleware=_MIDDLEWARE,
 )
 
 if __name__ == "__main__":

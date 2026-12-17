@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import { api, apiUrl } from '../lib/api';
 import type { Experiment } from '../lib/types';
 
 export function ExportsPage({ onNavigate }: { onNavigate: (hash: string) => void }) {
@@ -84,10 +84,10 @@ export function ExportsPage({ onNavigate }: { onNavigate: (hash: string) => void
                       <td className="tabular">{scope}</td>
                       <td>{e.configuration.generators.join(', ')}</td>
                       <td style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        <a className="btn btn--primary" style={{ height: 28, padding: '0 10px', fontSize: 12 }} href={`/api/runs/${runId}/export?format=csv`}>
+                        <a className="btn btn--primary" style={{ height: 28, padding: '0 10px', fontSize: 12 }} href={apiUrl(`/api/runs/${runId}/export?format=csv`)}>
                           ↓ CSV
                         </a>
-                        <a className="btn btn--outline" style={{ height: 28, padding: '0 10px', fontSize: 12 }} href={`/api/runs/${runId}/export?format=parquet`}>
+                        <a className="btn btn--outline" style={{ height: 28, padding: '0 10px', fontSize: 12 }} href={apiUrl(`/api/runs/${runId}/export?format=parquet`)}>
                           ↓ Parquet
                         </a>
                         <button

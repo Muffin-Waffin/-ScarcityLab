@@ -4,7 +4,7 @@ import { ArtifactWorkspace } from './features/ArtifactWorkspace';
 import { AuthGate } from './features/AuthGate';
 import { ExperimentConfigCard } from './features/ExperimentConfigCard';
 import { LandingPage } from './features/LandingPage';
-import { api, getAuthToken, setAuthToken } from './lib/api';
+import { api, apiUrl, getAuthToken, setAuthToken } from './lib/api';
 import type { Project, ThemeMode } from './lib/types';
 
 const SUGGESTED_PROMPTS = [
@@ -371,8 +371,9 @@ export function App() {
       const tok = getAuthToken();
       const streamHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
       if (tok) streamHeaders['Authorization'] = `Bearer ${tok}`;
-      const res = await fetch(`/api/conversations/${convId}/messages/stream`, {
+      const res = await fetch(apiUrl(`/api/conversations/${convId}/messages/stream`), {
         method: 'POST',
+        credentials: 'include',
         headers: streamHeaders,
         body: JSON.stringify({
           content,

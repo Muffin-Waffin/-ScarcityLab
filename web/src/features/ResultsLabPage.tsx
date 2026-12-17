@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import { api, apiUrl } from '../lib/api';
 import type { RecommendationResult, ThemeMode } from '../lib/types';
 
 const GEN_COLORS: Record<string, { label: string; light: string; dark: string; dash?: string }> = {
@@ -78,7 +78,7 @@ export function ResultsLabPage({
     setReportBusy(true);
     try {
       const r = await api.createReport(runId);
-      window.open(`/api/reports/${r.report.id}/download`, '_blank');
+      window.open(apiUrl(`/api/reports/${r.report.id}/download`), '_blank');
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -133,10 +133,10 @@ export function ResultsLabPage({
           <button type="button" className="btn btn--outline" onClick={() => onNavigate(`#/app/best-data/${run.id}`)}>
             Best Generated Data →
           </button>
-          <a className="btn btn--outline" href={`/api/runs/${run.id}/export?format=csv`}>
+          <a className="btn btn--outline" href={apiUrl(`/api/runs/${run.id}/export?format=csv`)}>
             ↓ Export CSV
           </a>
-          <a className="btn btn--outline" href={`/api/runs/${run.id}/export?format=parquet`}>
+          <a className="btn btn--outline" href={apiUrl(`/api/runs/${run.id}/export?format=parquet`)}>
             ↓ Export Parquet
           </a>
           <button type="button" className="btn btn--primary" disabled={reportBusy} onClick={handleGenerateReport}>
@@ -609,7 +609,7 @@ export function ResultsLabPage({
                 .filter((a: any) => a.artifact_type === 'synthetic_csv' || a.artifact_type === 'metadata_sidecar')
                 .slice(0, 4)
                 .map((a: any) => (
-                  <a key={a.id} className="btn btn--outline" href={`/api/artifacts/${a.id}/download`}>
+                  <a key={a.id} className="btn btn--outline" href={apiUrl(`/api/artifacts/${a.id}/download`)}>
                     ↓ {a.filename}
                   </a>
                 ))}

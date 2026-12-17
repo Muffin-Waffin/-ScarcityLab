@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import { api, apiUrl } from '../lib/api';
 import type { ThemeMode } from '../lib/types';
 
 export function ReportsPage({ onNavigate }: { onNavigate: (hash: string) => void }) {
@@ -36,7 +36,7 @@ export function ReportsPage({ onNavigate }: { onNavigate: (hash: string) => void
                     <td className="tabular">{r.run_id}</td>
                     <td className="tabular">{r.created_at}</td>
                     <td style={{ display: 'flex', gap: 8 }}>
-                      <a className="btn btn--outline" style={{ height: 28, padding: '0 10px', fontSize: 12 }} href={`/api/reports/${r.id}/download`} target="_blank" rel="noreferrer">
+                      <a className="btn btn--outline" style={{ height: 28, padding: '0 10px', fontSize: 12 }} href={apiUrl(`/api/reports/${r.id}/download`)} target="_blank" rel="noreferrer">
                         Open / Print PDF
                       </a>
                       <button type="button" className="btn btn--outline" style={{ height: 28, padding: '0 10px', fontSize: 12 }} onClick={() => onNavigate(`#/app/results/${r.run_id}`)}>
